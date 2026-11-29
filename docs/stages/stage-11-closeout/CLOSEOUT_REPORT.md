@@ -4,9 +4,10 @@
 Stage 11 Implementation (`WP-A`..`WP-E`): COMPLETE / PASS
 D11-02-AMENDMENT-01: OWNER_APPROVED & IMPLEMENTED
 E0 Residual Closure (`E0-01`..`E0-03`): PASS
+Final Acceptance Evidence Closure (`S11-FINAL-01`..`S11-FINAL-03`): CLOSED
 Stage 11 Acceptance Requirements (`S11-01`..`S11-26`): 26/26 SATISFIED
-Layer A (Offline Unit/Contract): PASS (115 offline + 5 Layer B = 120 Stage 11 tests)
-Layer B (Real Process + TCP/SSE Transport): PASS (`5/5` in `test_real_server_transport.py`)
+Layer A (Offline Unit/Contract): PASS (115 offline + 7 Layer B = 122 Stage 11 tests)
+Layer B (Real Process + TCP/SSE Transport): PASS (`7/7` in `test_real_server_transport.py`)
 Layer C (Isolated Real PG/Milvus/Redis E2E): PASS (`2/2` in `test_stage11_server_e2e.py`, `remaining=0`)
 Layer D (Independent Adversarial Review): PASS (0 blocking defects)
 Stage 9 Artifact Integrity: 12/12 PASS (SHA-256 & byte-size match)
@@ -16,7 +17,7 @@ Stage 13 MCP: DEFERRED
 
 - **Repository / Branch:** `Melon235/AtlasRAG` / `stage/11-local-application-server`
 - **Accepted `main` Baseline:** `9cd2344f2076d60ee53568eb35aaa625474dc645` (`PR #11` & `PR #12` **MERGED**)
-- **Layer D Independently Reviewed Implementation:** `2efe7bb` (+ `0789687` deterministic `SIGKILL` sync + CI isolation prefix support in `scripts/stage10_isolation.py`)
+- **Layer D Independently Reviewed Implementation:** `2efe7bb` (+ `0789687` deterministic `SIGKILL` sync, `32172e5` CI isolation prefix support in `scripts/stage10_isolation.py`, and `S11-FINAL-01`–`S11-FINAL-03` acceptance-evidence additions in tests/closeout docs)
 - **Architecture Authorities:**
   - [`AtlasRAG_Complete_Final_Architecture_Design_Manual.md`](../../architecture/AtlasRAG_Complete_Final_Architecture_Design_Manual.md) (preserved unmodified)
   - [`ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md`](../../architecture/ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md)
@@ -41,9 +42,9 @@ Stage 11 delivers the long-lived loopback local application server, versioned HT
 4. **Operational CLI, Ownership-Safe Launcher & `D11-02-AMENDMENT-01` (`WP-D` & `E0`):**
    - `ServerLauncher` enforcing `workers=1`, `reload=False`, pre-lock non-mutation, post-lock stale discovery/token recovery (`E0-03`), post-bind `server.json`, pre-release shared metadata cleanup (`on_shutdown_settled`), kernel `FLOCK` release inspection (`E0-02` / `RuntimeOwnershipLock`), and post-release instance-scoped `shutdown-<server_instance_id>.json` commit (`D11-02-AMENDMENT-01`).
    - Thin CLI (`atlasrag serve|ask|health|status|sync|recover|stop`) enforcing loopback validation, `O_NOFOLLOW` + UID + `0o600` credential loading, pre-request & per-poll target stability checks on `sync`/`recover` (`E0-01`), retained `pidfd` + `process_start_ticks` + `boot_id` + canonical flock verification on `stop` (`4` on unverified exit or `--force`), and uniform exit codes (`0/1/2/3/4/130/143`).
-5. **Real-Transport, Real-Infra & CI Closure (`WP-E`):**
-   - Layer B real Uvicorn subprocess + raw TCP RST / slow-reader / ASGI `send()` timeout / `EADDRINUSE` / `SIGKILL` / `pidfd --force` tests (`tests/stage11/test_real_server_transport.py`).
-   - Layer C isolated real PostgreSQL `17.8`, Milvus `2.6.20`, and Redis `8.2.10` E2E verification (`tests/integration/test_stage11_server_e2e.py`, `scripts/stage11_verify.sh`, `Makefile` targets, and `.github/workflows/integration.yml` `stage11-server` job).
+5. **Real-Transport, Real-Infra & CI Closure (`WP-E` & `S11-FINAL-01`–`S11-FINAL-03`):**
+   - Layer B real Uvicorn subprocess + raw TCP RST / settlement barrier (`BARRIER_JSON`, `BARRIER_SSE`), post-worker buffered terminal `wrapped_send` RST (`BUFFERED_TERMINAL_RST`), paused-reader burst, instrumented ASGI `wrapped_send` `sse_send_timeout_seconds` (`STALL_SEND`), `EADDRINUSE`, external `SIGKILL`, hung `close_resources`, and unsettled protected query worker (`UNSETTLED_WORKER`) timeout + retained-`pidfd` `SIGKILL` escalation tests (`tests/stage11/test_real_server_transport.py`).
+   - Layer C isolated real PostgreSQL `17.8`, Milvus `2.6.20`, and Redis `8.2.10` E2E verification with offline model substitution (`FakeQwenEmbedding`, `FakeBgeReranker`) and `httpx.MockTransport` HTTP substitutes (`tests/integration/test_stage11_server_e2e.py`, `scripts/stage11_verify.sh`, `Makefile` targets, and `.github/workflows/integration.yml` `stage11-server` job).
 
 ---
 
@@ -59,19 +60,22 @@ Stage 11 delivers the long-lived loopback local application server, versioned HT
 | `E0-02` | **CLOSED** | Owner-approved `D11-02-AMENDMENT-01`, `RuntimeOwnershipLock.release()` Linux `flock`/`close` tracking (`LockOwnershipState`, `OwnershipReleaseOutcome`), all 15 regression scenarios green (`test_launcher_lifecycle.py`, `test_cli.py`). |
 | `E0-03` | **CLOSED** | Post-lock stale `server.json`/`control.token` cleanup (`clear_stale_server_discovery_under_lock`, `clear_stale_control_token_under_lock`) + pre-publish `_safe_t0_unlink_discovery` guard (`test_launcher_lifecycle.py`). |
 | `E4` (Layer D) | **PASS** | Independent `research` auditor reviewed full diff vs `9cd2344f` across boundaries, ownership, CLI, SSE, cancellation, maintenance, and CI: `0` blocking findings; `2` minor non-blocking test/doc observations resolved prior to closeout. |
+| `S11-FINAL-01` | **CLOSED** | Extended `test_real_server_transport.py` (`test_real_server_disconnect_settlement_barrier_and_post_worker_terminal_rst`): real TCP RST on JSON & SSE holds cancelled worker on deterministic barrier while verifying `QueryLease`, `ResourceGuard.slot`, `TaskKind.QUERY`, `SessionRegistry` ref/delete safety, `503 RESOURCE_EXHAUSTED` capacity bounds, `InvocationEventBus`, and `_watch_http_disconnect` before release, plus post-worker buffered terminal `wrapped_send` RST cleanup. |
+| `S11-FINAL-02` | **CLOSED** | Strengthened `test_stage11_server_e2e.py` (`test_s11_e2e_serving_redis_cache_session_isolation_sse_sync_and_cli`) on real Redis: `s1` & `s2` `MISS -> HIT`, `s1` verbatim-whitespace & filter exact-request distinctions, and explicit CLI `ask --json` `MISS -> HIT` with matching `cli_*` session ID, distinct `trace_id`s, and zero extra generation calls. |
+| `S11-FINAL-03` | **CLOSED** | Added `test_real_server_unsettled_query_worker_timeout_and_force_pidfd_escalation` (`test_real_server_transport.py`): live server with cancellation-ignoring `UNSETTLED_WORKER` keeps `RuntimeOwnershipLock` active, leaves `resources_closed=False`, blocks competing `serve` (exit `3`), reports non-force `SHUTDOWN_TIMEOUT` (exit `1`), retains `pidfd` across `server.json` removal, kills only the server via `--force` `SIGKILL` (exit `4`) with no clean receipt, and leaves an unrelated sentinel process untouched. |
 
 ---
 
 ## 3. Verified Execution Evidence (`HEAD` / Closeout Gates)
 
 - **Layer A + B Offline Suites:**
-  - `make test-stage11`: `120 passed` (`115` Layer A + `5` Layer B real-process transport tests; `test_real_server_transport.py` re-verified after final deterministic wait edit: `5 passed in 33.33s`).
-  - `pytest tests/stage8 tests/stage11 -q`: `153 passed`.
+  - `make test-stage11`: `122 passed` (`115` Layer A + `7` Layer B real-process transport tests in `test_real_server_transport.py`).
+  - `uv run --frozen pytest tests/stage8 tests/stage11 -q`: `155 passed`.
   - `make test-stage9`: `60 passed, 1 skipped` (optional `deepeval` absent).
   - `make test-stage10`: `352 passed`.
-  - `make verify`: `3828 passed, 1 skipped, 122 deselected` (`ruff format --check`, `ruff check`, `mypy src/atlasrag scripts tests`, `make architecture-check`).
-- **Layer C Isolated Real Infrastructure (`test_stage11_server_e2e.py` via `make test-stage11-integration`):**
-  - `2 passed in 213.59s` across ephemeral PostgreSQL `17.8`, Redis `8.2.10`, and Milvus `v2.6.20` (with offline Qwen/BGE/HTTP substitutes); teardown confirmed `containers_removed=5 volumes_removed=4 networks_removed=1 remaining=0`.
+  - `make verify`: `3830 passed, 1 skipped, 122 deselected` (`ruff format --check`, `ruff check`, `mypy src/atlasrag scripts tests`, `make architecture-check`).
+- **Layer C Isolated Real Infrastructure (`test_stage11_server_e2e.py` via `make test-stage11-integration` & `make stage11-verify`):**
+  - `2/2 PASS` across ephemeral PostgreSQL `17.8`, Redis `8.2.10`, and Milvus `v2.6.20` (with offline `FakeQwenEmbedding`/`FakeBgeReranker` & `MockTransport` substitutes); teardown confirmed `remaining=0`.
 - **Historical Stage 9 Artifact Integrity:**
   - Recomputed from [`docs/stages/stage-09-closeout/artifact_integrity.json`](../stage-09-closeout/artifact_integrity.json): **`12/12` SHA-256 and byte-size matches**.
 
@@ -81,4 +85,4 @@ Stage 11 delivers the long-lived loopback local application server, versioned HT
 
 - **Stage 12 (`NOT_STARTED`):** Same-origin browser Web Demo UI + bounded real-model/real-KB end-to-end demonstration (real Qwen, BGE, generation, citations, Query Cache).
 - **Stage 13 (`DEFERRED`):** Domain-aware MCP server (`search_domain_docs`, `search_external_evidence`, `atlasrag_*` tools, zero-trust ACLs, Evidence Cache, Domain Epochs).
-- **Stage 14 (`NOT_STARTED`):** Dual Web+MCP runtime validation, coordinated backup/restore, full RTX 3070 8GB VRAM/OOM measurement, real MinerU subprocess cancellation settlement, and transferred Stage 9 performance/evaluation gates (`S9-17`, `S9-21`, `S9-08`, `S9-19`, `S9-20`, `S9-22`).
+- **Stage 14 (`NOT_STARTED`):** Dual Web+MCP runtime validation, coordinated backup/restore, full RTX 3070 8GB VRAM/OOM measurement, real MinerU subprocess cancellation settlement, and transferred Stage 9 mandatory performance obligations (`S9-17`, `S9-21`). Previously deferred Stage 9 research/evaluation items (`S9-08`, `S9-19`, `S9-20`, `S9-22`) remain `APPROVED_DEFERRED` under their existing Stage 9 disposition.

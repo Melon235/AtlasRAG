@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -243,6 +245,24 @@ def _run_cli_with_lock(lock_file: Path, argv: list[str]) -> int:
         ownership_module.canonical_lock_path = orig_lock_fn
 
 
+def _run_cli_with_lock_capture(
+    lock_file: Path, argv: list[str]
+) -> tuple[int, str, str]:
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+    orig_lock_fn = ownership_module.canonical_lock_path
+    ownership_module.canonical_lock_path = lambda: lock_file
+    try:
+        with (
+            contextlib.redirect_stdout(stdout_buf),
+            contextlib.redirect_stderr(stderr_buf),
+        ):
+            rc = int(cli_main(argv, environ={}))
+    finally:
+        ownership_module.canonical_lock_path = orig_lock_fn
+    return rc, stdout_buf.getvalue(), stderr_buf.getvalue()
+
+
 @pytest.mark.asyncio
 async def test_s11_e2e_serving_redis_cache_session_isolation_sse_sync_and_cli(
     postgres_dsn: str,
@@ -402,41 +422,118 @@ async def test_s11_e2e_serving_redis_cache_session_isolation_sse_sync_and_cli(
                     assert final_sse["cache_status"] == "HIT"
                     assert final_sse["trace_id"] != d2["trace_id"]
 
-                    # 4. Cross-session isolation: s2 must MISS on identical raw query.
+                    # 4. Cross-session isolation: Session B + Query Q -> MISS then HIT.
                     q_other = client.post(
                         "/api/v1/query",
                         json={"session_id": s2, "query": "Explain zephyrite"},
                         headers={"Origin": base_url, "X-AtlasRAG-Client": "web"},
                     )
                     assert q_other.status_code == 200
-                    assert q_other.json()["cache_status"] == "MISS"
+                    d_other = q_other.json()
+                    assert d_other["cache_status"] == "MISS"
+                    assert d_other["session_id"] == s2
+                    gen_after_s2_miss = int((diag_dir / "gen_calls").read_text())
+                    assert gen_after_s2_miss > gen_after_miss
 
-                    # 5. CLI ask reuses cli_session.json: MISS then HIT.
-                    assert (
-                        _run_cli_with_lock(
-                            lock_file,
-                            [
-                                "ask",
-                                "Explain CLI caching",
-                                "--state-dir",
-                                str(state_dir),
-                            ],
-                        )
-                        == 0
+                    q_other_hit = client.post(
+                        "/api/v1/query",
+                        json={"session_id": s2, "query": "Explain zephyrite"},
+                        headers={"Origin": base_url, "X-AtlasRAG-Client": "web"},
                     )
+                    assert q_other_hit.status_code == 200
+                    d_other_hit = q_other_hit.json()
+                    assert d_other_hit["cache_status"] == "HIT"
+                    assert d_other_hit["session_id"] == s2
+                    assert d_other_hit["trace_id"] != d_other["trace_id"]
                     assert (
-                        _run_cli_with_lock(
-                            lock_file,
-                            [
-                                "ask",
-                                "Explain CLI caching",
-                                "--state-dir",
-                                str(state_dir),
-                            ],
-                        )
-                        == 0
+                        int((diag_dir / "gen_calls").read_text()) == gen_after_s2_miss
                     )
+
+                    # 4b. Meaningful raw-request distinction within s1 preserves exact-request hashing (MISS -> HIT).
+                    q_ws_miss = client.post(
+                        "/api/v1/query",
+                        json={"session_id": s1, "query": " Explain zephyrite "},
+                        headers={"Origin": base_url, "X-AtlasRAG-Client": "web"},
+                    )
+                    assert q_ws_miss.status_code == 200
+                    d_ws_miss = q_ws_miss.json()
+                    assert d_ws_miss["cache_status"] == "MISS"
+                    gen_after_ws_miss = int((diag_dir / "gen_calls").read_text())
+                    assert gen_after_ws_miss > gen_after_s2_miss
+
+                    q_filter_miss = client.post(
+                        "/api/v1/query",
+                        json={
+                            "session_id": s1,
+                            "query": "Explain zephyrite",
+                            "filters": {"file_name": "guide.md"},
+                        },
+                        headers={"Origin": base_url, "X-AtlasRAG-Client": "web"},
+                    )
+                    assert q_filter_miss.status_code == 200
+                    d_filter_miss = q_filter_miss.json()
+                    assert d_filter_miss["cache_status"] == "MISS"
+                    gen_after_filter_miss = int((diag_dir / "gen_calls").read_text())
+                    assert gen_after_filter_miss > gen_after_ws_miss
+
+                    q_filter_hit = client.post(
+                        "/api/v1/query",
+                        json={
+                            "session_id": s1,
+                            "query": "Explain zephyrite",
+                            "filters": {"file_name": "guide.md"},
+                        },
+                        headers={"Origin": base_url, "X-AtlasRAG-Client": "web"},
+                    )
+                    assert q_filter_hit.status_code == 200
+                    d_filter_hit = q_filter_hit.json()
+                    assert d_filter_hit["cache_status"] == "HIT"
+                    assert d_filter_hit["trace_id"] != d_filter_miss["trace_id"]
+                    assert (
+                        int((diag_dir / "gen_calls").read_text())
+                        == gen_after_filter_miss
+                    )
+
+                    # 5. CLI ask reuses cli_session.json: explicit JSON MISS then HIT with same session & distinct trace_id.
+                    cli_rc1, cli_out1, cli_err1 = _run_cli_with_lock_capture(
+                        lock_file,
+                        [
+                            "ask",
+                            "Explain CLI caching",
+                            "--state-dir",
+                            str(state_dir),
+                            "--json",
+                        ],
+                    )
+                    assert cli_rc1 == 0, cli_err1
+                    cli_d1 = json.loads(cli_out1)
+                    assert cli_d1["cache_status"] == "MISS"
+                    assert cli_d1["session_id"].startswith("cli_")
+                    assert any(
+                        c["citation_id"] == "L1"
+                        for c in cli_d1["response"]["citations"]
+                    )
+                    gen_after_cli_miss = int((diag_dir / "gen_calls").read_text())
+                    assert gen_after_cli_miss > gen_after_filter_miss
+
+                    cli_rc2, cli_out2, cli_err2 = _run_cli_with_lock_capture(
+                        lock_file,
+                        [
+                            "ask",
+                            "Explain CLI caching",
+                            "--state-dir",
+                            str(state_dir),
+                            "--json",
+                        ],
+                    )
+                    assert cli_rc2 == 0, cli_err2
+                    cli_d2 = json.loads(cli_out2)
+                    assert cli_d2["cache_status"] == "HIT"
+                    assert cli_d2["session_id"] == cli_d1["session_id"]
+                    assert cli_d2["trace_id"] != cli_d1["trace_id"]
+                    assert cli_d2["response"] == cli_d1["response"]
                     gen_after_cli = int((diag_dir / "gen_calls").read_text())
+                    assert gen_after_cli == gen_after_cli_miss
 
                     # 6. Knowledge mutation -> /control/sync with immediate client disconnect survival.
                     guide_path.write_text(GUIDE_V2, encoding="utf-8")
