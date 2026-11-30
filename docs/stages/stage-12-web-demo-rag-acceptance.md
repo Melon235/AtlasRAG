@@ -1,6 +1,6 @@
 # Stage 12 Detailed Design — Lightweight Web Demo & Existing RAG Acceptance
 
-- **Status:** `READY_FOR_OWNER_REVIEW` (Design-only deliverable; `WP-A`..`WP-C` `NOT_STARTED`; Real GPU execution `NOT_STARTED`; Paid API execution `NOT_AUTHORIZED`; Real fixture ingestion `NOT_STARTED`)
+- **Status:** `ACCEPTED_WITH_CLARIFICATIONS` (`OD12-01` `APPROVED_WITH_CLARIFICATION`, `OD12-02` `FIXTURE_CONCEPT_ACCEPTED / REAL_EXECUTION_DEFERRED`, `OD12-03` `DEFERRED`, `OD12-04` `APPROVED_OPTION_A`; **`WP-A` `AUTHORIZED`**; `WP-B`..`WP-C` `NOT_STARTED`; Real GPU execution `NOT_STARTED`; Paid API execution `NOT_AUTHORIZED`; Real fixture ingestion `NOT_STARTED`)
 - **Repository / Branch:** `Melon235/AtlasRAG` / `stage/12-web-demo-rag-acceptance`
 - **Worktree:** `/home/melon/projects/AtlasRAG/.worktrees/stage-12-web-demo-rag-acceptance` (root checkout preserved at `bda75fefb70fb1dc61a527d988e3b362bd329d01`)
 - **Accepted `main` Baseline:** `d2b7e8cb6f0edd3cff032f1cca599773a5d4ed84` (`PR #13` merged; Stage 11 implementation `1838bf5b05d31e5547ad3abe3e2265a85ca01ecc`; post-merge CI `46378517237` `1/1 PASS`, Integration `46378517202` `10/10 PASS`; Stage 11 acceptance `26/26 SATISFIED`; Stage 9 integrity `12/12 PASS`)
@@ -11,7 +11,7 @@
   - [`docs/stages/stage-11-local-application-server.md`](stage-11-local-application-server.md) (`D11-02-AMENDMENT-01`, `D11-03`–`D11-12`)
   - [`docs/stages/stage-11-closeout/STAGE_12_HANDOFF.md`](stage-11-closeout/STAGE_12_HANDOFF.md)
 
-> **Authority Distinction Notice:** Every requirement inherited from the Architecture Manual, `ADR-001`, `ADR-002`, and accepted Stage 1–11 contracts is marked **`[ACCEPTED_CONTRACT]`**. Proposed Stage 12 implementation, UI, fixture, tooling, and budget choices are marked **`[PROPOSED_DECISION — AWAITING_OWNER_APPROVAL]`** and are **not** `OWNER_APPROVED` until explicit owner authorization is granted.
+> **Authority Distinction Notice:** Requirements inherited from the Architecture Manual, `ADR-001`, `ADR-002`, and Stage 1–11 are marked **`[ACCEPTED_CONTRACT]`**. Owner-closed Stage 12 `WP-A` choices are marked **`[OWNER_APPROVED_FOR_WP_A]`**. Deferred `WP-B` fixture, model, and budget items remain **`[PROPOSED_DECISION — NOT_AUTHORIZED]`** until separate `WP-B` authorization.
 
 ---
 
@@ -85,7 +85,7 @@ Prohibited architectural deviations:
 
 ---
 
-## 3. Static Asset Serving & Packaging (`D12-01`) `[PROPOSED_DECISION — AWAITING_OWNER_APPROVAL]`
+## 3. Static Asset Serving & Packaging (`D12-01`) `[OWNER_APPROVED_FOR_WP_A]`
 
 ### 3.1 Proposed Package Layout
 
@@ -119,7 +119,7 @@ Inspected `pyproject.toml` (`[build-system]` uses `setuptools.build_meta` with `
   [tool.setuptools.package-data]
   "atlasrag.server.web" = ["index.html", "app.css", "app.js"]
   ```
-- **Source-tree & installed-package parity:** Loading assets via `importlib.resources.files("atlasrag.server.web").joinpath(name).read_bytes()` at `create_app()` startup works identically whether running from an editable checkout (`uv run atlasrag serve`) or an installed wheel. Missing packaged assets fail fast at `create_app()` initialization.
+- **Source-tree & installed-package parity:** Loading assets via `importlib.resources.files("atlasrag.server.web").joinpath(name).read_bytes()` at `create_app()` startup works identically whether running from an editable checkout (`uv run atlasrag serve`) or an installed wheel. Missing packaged assets fail fast at `create_app()` initialization. `WP-A` tests must build a real wheel and verify resource loading and HTTP delivery **outside** the source checkout (never relying solely on editable-install path resolution).
 
 ### 3.4 Compatibility with Stage 11 Security Middleware
 
@@ -171,7 +171,7 @@ Inspected directly from `src/atlasrag/server/app.py`, `src/atlasrag/server/schem
   - `session_id`: non-blank `1..128` chars (`web_<32 hex>`)
   - `query`: non-blank Unicode scalar text, `1..8192` chars — **sent verbatim** (no client-side trimming/lowercasing/rewriting so `request_hash` preserves exact raw identity)
   - `filters`: `null` (or omitted) when all UI filter inputs are empty; otherwise `QueryFilters` (`extra="forbid"`) with only non-empty fields from `{file_name, source_type, sheet_name}`, where `source_type` is one of `"PDF" | "DOCX" | "XLSX" | "MD" | "TXT"`.
-- Body limit: `65,536` bytes (`64 KiB`); client enforces pre-flight UTF-8 byte-length guard with a clear UI validation error before sending, while server remains authoritative (`413 PAYLOAD_TOO_LARGE`).
+- Body limit: `65,536` bytes (`64 KiB`) in the default `ServerConfig`; the browser enforces sensible client-side defaults (`<= 8,192` chars and UTF-8 body check against default `64 KiB`) as pre-flight UX only, without presenting browser defaults as authoritative for every possible `ServerConfig` override. The server remains authoritative (`413 PAYLOAD_TOO_LARGE` / `422 INVALID_REQUEST`).
 
 ```json
 // Request with optional filters
@@ -232,10 +232,10 @@ Allowlisted `progress` `(stage, status)` pairs (`src/atlasrag/server/events.py`)
 }
 ```
 
-**Pre-Admission / Terminal Error (`ApiErrorResponse` / `SseErrorEvent`):**
+**Pre-Admission HTTP JSON Error (`ApiErrorResponse`) vs Post-Admission SSE Error (`SseErrorEvent`):**
 
 ```json
-// Pre-admission 503 JSON or post-admission SSE `event: error`
+// Pre-admission HTTP JSON error (ApiErrorResponse: includes `details`)
 {
   "error_code": "RUNTIME_NOT_READY",
   "message": "Runtime is not ready to serve queries.",
@@ -244,9 +244,15 @@ Allowlisted `progress` `(stage, status)` pairs (`src/atlasrag/server/events.py`)
 }
 ```
 
+```text
+// Post-admission SSE terminal error (SseErrorEvent: `error_code`, `message`, `trace_id` only; no `details`)
+event: error
+data: {"trace_id":"9a1b2c3d4e5f60718293a4b5c6d7e8f9","error_code":"DEPENDENCY_TIMEOUT","message":"Dependency request timed out."}
+```
+
 ---
 
-## 5. Browser UI Layout, States, and Interaction Flow (`D12-02`) `[PROPOSED_DECISION — AWAITING_OWNER_APPROVAL]`
+## 5. Browser UI Layout, States, and Interaction Flow (`D12-02`) `[OWNER_APPROVED_FOR_WP_A]`
 
 ### 5.1 Current-Answer-Oriented Single-Page Structure
 
@@ -273,7 +279,7 @@ The page uses a clean, readable, responsive CSS layout (max-width `1080px`, sing
 5. **Citations Panel + Bounded Demo Turn Log:**
    - **Local Citations (`[L*]`):** Card per `FinalLocalCitation` showing `citation_id`, `file_name`, `relative_source_path`, `evidence_type`, and present `source_anchor` fields (`page_number`, `heading`, `sheet_name`, `cell_range`).
    - **Web Citations (`[W*]`):** Card per `FinalWebCitation` showing `citation_id`, `title`, `domain`, and validated `http:`/`https:` link.
-   - **Bounded In-Memory Recent Turns Strip (max 8 entries, tab-local memory only):** Compact table of `{time, query_preview, trace_id, cache_status, elapsed_ms, outcome}` purely so an evaluator can visually compare `Session A: MISS -> HIT` vs `Session B: MISS -> HIT`. Never persisted to `localStorage`/DB and never sent in `QueryRequest`.
+   - **Bounded In-Memory Recent Turns Strip (max 8 entries, page-local memory only):** Compact table of `{time, query_preview, trace_id, cache_status, elapsed_ms, outcome}` purely so an evaluator can visually compare `Session A: MISS -> HIT` vs `Session B: MISS -> HIT`. Never persisted across reloads (`sessionStorage`/`localStorage`/DB unused) and never sent in `QueryRequest`.
 
 ### 5.2 Complete Runtime & Query UI State Matrix
 
@@ -291,62 +297,71 @@ The page uses a clean, readable, responsive CSS layout (max-width `1080px`, sing
 
 ---
 
-## 6. SSE Browser Client & Cancellation Design (`D12-03`) `[PROPOSED_DECISION — AWAITING_OWNER_APPROVAL]`
+## 6. SSE Browser Client, Request Ownership & Cancellation (`D12-03`) `[OWNER_APPROVED_FOR_WP_A]`
 
 ### 6.1 `Fetch` + `ReadableStream` Transport
 
-Browser `EventSource` supports only `GET` without custom request bodies or `X-AtlasRAG-Client: web` headers. Therefore `app.js` uses `fetch("./api/v1/query/stream", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "text/event-stream", "X-AtlasRAG-Client": "web" }, body, signal: abortController.signal })`.
+Browser `EventSource` supports only `GET` without custom request bodies or `X-AtlasRAG-Client: web` headers. Therefore `app.js` uses `fetch("./api/v1/query/stream", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "text/event-stream", "X-AtlasRAG-Client": "web" }, body, signal: abortController.signal })` and guarantees releasing `reader.releaseLock()` / `reader.cancel()` on every exit path.
 
-### 6.2 Incremental SSE Parser Specification
+### 6.2 Incremental SSE Parser & Strict Event Validation
 
 The parser (`parseSseStream`) maintains explicit bounded state across `reader.read()` chunks:
 
-1. **Incremental UTF-8 decoding:** `const decoder = new TextDecoder("utf-8");` calling `decoder.decode(chunk, { stream: true })` for every `Uint8Array` chunk and `decoder.decode()` (`stream: false`) on EOF to handle multi-byte UTF-8 characters split across chunk boundaries.
+1. **Incremental UTF-8 decoding:** `const decoder = new TextDecoder("utf-8", { fatal: true });` calling `decoder.decode(chunk, { stream: true })` for every `Uint8Array` chunk and `decoder.decode()` (`stream: false`) on EOF, rejecting invalid UTF-8 sequences cleanly instead of silently corrupting responses.
 2. **Newline normalization & chunk/event boundary splitting:**
-   - Handle `\r\n`, `\n`, and standalone `\r` consistently (Wait: handle `\r` split across chunk boundaries where chunk N ends with `\r` and chunk N+1 starts with `\n`! Specifically, hold a trailing `\r` across chunk boundary until the next character arrives or EOF flushes it).
-   - Process line-by-line; accumulate `eventName` (from `event:`) and `dataLines[]` (from `data:`); ignore comment lines starting with `:` (such as `: heartbeat`) without resetting `eventName`/`dataLines`; ignore unknown fields cleanly; dispatch event only on blank line (`""`).
+   - Handles `\r\n`, `\n`, and standalone `\r` consistently, including `\r\n` split across chunk boundaries (chunk `N` ending with `\r` and chunk `N+1` starting with `\n`).
+   - Processes line-by-line; accumulates `eventName` and `dataLines[]`; ignores comment lines starting with `:` (such as `: heartbeat`) without resetting `eventName`/`dataLines`; ignores unknown nonessential SSE fields (`id:`, `retry:`, etc.) cleanly; dispatches an event only on a blank line.
    - Supports multiple events in a single chunk and single events split across arbitrarily small chunks (even 1-byte chunks).
-3. **Bounded buffers:**
-   - Reject and abort stream if a single accumulated SSE event buffer exceeds `4,300,000` bytes (`4 MiB` `max_response_bytes` + framing margin), protecting the tab from memory exhaustion.
-   - Cap rendered progress timeline entries in DOM/memory at `64` items (matching `ServerConfig.sse_queue_maxsize = 64`), retaining an accurate count if dropped.
-4. **Pre-admission vs Post-admission handling:**
-   - Before reading the stream: if `!response.ok` or `content-type` does not start with `text/event-stream`, read response as bounded text/JSON (`ApiErrorResponse`), surface `(error_code, message, trace_id)`, and transition to `Failed` (handling `404 SESSION_NOT_FOUND` by clearing expired local session state; **never** auto-replaying the query).
-   - After `200 text/event-stream`:
-     - Verify `accepted` arrives first with valid `{trace_id, session_id}` and record `trace_id`.
-     - Validate `progress` JSON (`{trace_id, stage, status, attempt, degraded}`), rejecting malformed JSON cleanly.
-     - Validate terminal `final` (`QueryResponse` shape: `trace_id`, `session_id`, `cache_status`, `elapsed_ms`, `response.answer_text`, `response.citations`) or terminal `error` (`{trace_id, error_code, message}`).
-     - If stream hits EOF without a terminal `final` or `error` event (e.g., server crash / network drop / proxy cut), transition explicitly to `Failed` (`STREAM_INTERRUPTED`: *"Stream ended before a final or error event was received."*). Never display partial progress as `Completed`.
+3. **Bounded buffers & presentation:**
+   - Rejects and aborts stream if a single accumulated SSE line/event buffer exceeds `4,300,000` bytes (`4 MiB` `max_response_bytes` + framing margin).
+   - Caps rendered progress timeline entries in DOM/memory at `64` items (matching `ServerConfig.sse_queue_maxsize = 64`), retaining an accurate dropped count if overflow occurs.
+4. **Pre-admission vs Post-admission contract separation & validation:**
+   - **Pre-admission (`!response.ok` or unexpected `Content-Type`):** If `!response.ok` or `content-type` does not start with `text/event-stream`, read bounded JSON (`ApiErrorResponse`: `{error_code, message, trace_id, details}`), surface safe error fields, and transition to `Failed` (clearing stale in-memory session state on `404 SESSION_NOT_FOUND` without auto-replaying).
+   - **Post-admission (`200 text/event-stream`):**
+     - **Strict event allowlist:** Only `accepted`, `progress`, `final`, and `error` are accepted; unknown event names or malformed JSON abort cleanly into `Failed`.
+     - **Accepted-first & non-duplicate ordering:** `accepted` must arrive first (`{trace_id, session_id}` matching active `session_id`); duplicate `accepted`, `progress` before `accepted`, `progress` after terminal, or duplicate terminal (`final`/`error`) events fail closed.
+     - **Invocation & payload validation:** Every `progress` event must match `trace_id` and `ALLOWED_PROGRESS_STATUSES` (`stage`, `status`, integer `attempt >= 1`, boolean `degraded`); `final` must match `trace_id`, `session_id`, `cache_status` in `{HIT, MISS, BYPASSED, UNKNOWN}`, finite non-negative `elapsed_ms`, and valid `FinalResponse` + `citations` shape; `error` (`SseErrorEvent`: `{error_code, message, trace_id}` — no `details`) must match `trace_id` when non-null.
+     - **Cache-HIT non-fabrication:** On `HIT`, `accepted -> final` (with zero retrieval/generation progress events) is a valid complete sequence; never synthesize fake stage progress.
+     - **Truncated stream:** EOF without a terminal `final` or `error` event transitions explicitly to `Failed` (`STREAM_INTERRUPTED`), never `Completed`.
 
-### 6.3 Cancellation Semantics (`AbortController`)
+### 6.3 Request Ownership & Cancellation Semantics (`AbortController`)
 
-- Clicking `Cancel` calls `activeAbortController.abort()` and transitions UI immediately to `Cancelled`.
-- Closing the HTTP/SSE socket triggers the server's single authoritative `_watch_http_disconnect` + `SseStreamResponse` + `QuerySupervisor` settlement loop (`src/atlasrag/server/app.py` / `service.py`), cancelling `query_task` and settling `QueryLease`, `ResourceGuard`, and `SessionRegistry` refcounts cleanly.
-- **Truthful settlement wording:** The browser UI explicitly states *"Cancellation requested in browser; server-side disconnect supervision is settling protected runtime resources"*—never claiming GPU/PG/Redis settlement is already finished at the instant `abort()` returns.
-- **No automatic replay:** Any cancelled, timed-out, or ambiguously truncated query is never automatically retried or re-submitted by the browser.
+- **Invocation generation counter (page-local ownership token):** Every query submission increments a monotonic `invocationSeq` (and every session replacement increments `sessionEpoch`). All async callbacks (`fetch`, `reader.read()`, SSE event dispatch, error handlers, `finally` cleanup, and concurrent `status` polling) verify ownership (`mySeq === currentInvocationSeq` and `myEpoch === currentSessionEpoch`) before mutating UI state.
+  - Delayed terminal responses, delayed errors, or late `finally` cleanups from a cancelled or superseded invocation **cannot** overwrite the active query's progress, answer, or session identity.
+  - Background health/status polling updates only the runtime status bar and never mutates active query state.
+- **Cancellation (`AbortController`):**
+  - Clicking `Cancel` increments ownership/marks the invocation cancelled, calls `activeAbortController.abort()`, and transitions UI immediately to `Cancelled`.
+  - Closing the HTTP/SSE socket triggers the server's single authoritative `_watch_http_disconnect` + `SseStreamResponse` + `QuerySupervisor` settlement loop (`src/atlasrag/server/app.py` / `service.py`).
+  - **Truthful settlement wording:** The browser UI explicitly states *"Cancelled in browser; server-side disconnect supervision is cancelling and settling protected runtime resources (GPU/database work is not confirmed settled at abort time)."*
+  - **No automatic replay:** Any cancelled, timed-out, or ambiguously truncated query is never automatically retried or re-submitted by the browser.
 
 ---
 
-## 7. Browser Session Lifecycle & Cache Behavior (`D12-04`) `[PROPOSED_DECISION — AWAITING_OWNER_APPROVAL]`
+## 7. Browser Session Lifecycle & Cache Behavior (`D12-04`) `[OWNER_APPROVED_FOR_WP_A]`
 
-### 7.1 Tab-Scoped Session Persistence
+### 7.1 Page-Local In-Memory Session Ownership (`OD12-01` Clarification)
 
-- **Chosen strategy:** Tab-scoped `window.sessionStorage` key (`atlasrag_web_session_id`) mirrored in `app.js` memory, with automatic fallback to pure in-memory if `sessionStorage` is restricted.
-- **Why tab-scoped `sessionStorage`:**
-  - Opening two browser tabs produces two completely isolated sessions (`Session A` and `Session B`) with disjoint `web_*` session IDs—directly enabling Scenario B (`Session A` vs `Session B` cache isolation) without `localStorage` or cookies leaking across tabs!
-  - Surviving an accidental F5 reload within the same tab preserves the active `web_*` session if the server still holds it; closing the tab destroys the session ID cleanly.
-  - Zero answer transcripts, citations, or query history are stored in `sessionStorage` or `localStorage`.
+- **Approved strategy (`OD12-01`):** Pure **page-local in-memory session ownership** inside `app.js` (zero `sessionStorage`, zero `localStorage`, zero cookies, zero cross-tab sharing).
+- **Rationale:** Browsers may clone `sessionStorage` when duplicating tabs or opening a new browsing context with an opener, which would break strict per-page independent server-issued session identity. Page-local JavaScript memory guarantees:
+  - Initial document load obtains a fresh server-issued `web_*` session via `POST /api/v1/sessions`.
+  - Repeated queries on the same page reuse that `session_id`.
+  - Independent tabs and duplicated tabs receive independently issued `web_*` sessions.
+  - Reloading the page creates a new session (server-side `session_ttl_seconds` and `max_sessions` pruning remain authoritative; the UI does **not** rely on browser `unload` handlers to delete closed-tab sessions).
+  - Zero answer transcripts, queries, or citations are persisted across reloads.
 
-### 7.2 Lifecycle Transitions
+### 7.2 Serialized Lifecycle Transitions
 
-1. **Initial Session Creation:** On page load, fetch `/api/v1/status` (or `/health/live`). If server is reachable and not `SHUTTING_DOWN`, issue `POST /api/v1/sessions` (`{"client_kind": "web"}`) when no valid `session_id` exists in `sessionStorage`.
-2. **Repeated Query Reuse:** Subsequent queries in the same tab reuse the active `web_*` `session_id`, sending the raw query string unmodified so `SessionQueryCache` keys (`atlasrag:query:{session_id}:{runtime_fingerprint}:{request_hash}`) match on exact `(query, filters)` repeats.
+Session creation and replacement are serialized via an internal promise queue/epoch guard so concurrent initialization or rapid `New Session` clicks cannot produce duplicate or stale session state:
+
+1. **Initial Session Creation:** On page load, probe `/api/v1/status` (or `/health/live`); if reachable and not `SHUTTING_DOWN`, acquire a server-issued `web_*` `session_id` via serialized `ensureSession()`.
+2. **Repeated Query Reuse:** Subsequent queries on the same page reuse the active `web_*` `session_id`, sending the raw query string unmodified so `SessionQueryCache` keys (`atlasrag:query:{session_id}:{runtime_fingerprint}:{request_hash}`) match on exact `(query, filters)` repeats.
 3. **`New Session` Action:**
-   - If a query is currently running in the tab, first invoke `abortController.abort()` (to cancel and avoid racing a new session against an unintended in-flight query).
-   - Send best-effort `DELETE /api/v1/sessions/{old_session_id}` (ignoring `404` if already expired/restarted). Note: per `D11-04`, `DELETE` closes the session in `SessionRegistry` without touching Redis.
-   - Request `POST /api/v1/sessions` for a fresh `web_*` `session_id`, update `sessionStorage`, and reset the current progress/answer display.
+   - Cancel any active browser invocation via `abortController.abort()` and advance the invocation ownership counter.
+   - Best-effort `DELETE /api/v1/sessions/{old_session_id}` (ignoring `404` if already expired/restarted; `DELETE` closes the session in `SessionRegistry` without touching Redis).
+   - Request `POST /api/v1/sessions` for a fresh `web_*` `session_id` under the serialized session lock, update the page-local memory state, and reset current invocation presentation.
 4. **Session Expiration (`404 SESSION_NOT_FOUND`) & Server Restart:**
    - Server restarts wipe process-local `SessionRegistry`, and idle TTL (`3600s` default) expires old sessions.
-   - When `POST /api/v1/query/stream` returns `404 SESSION_NOT_FOUND`, `app.js` clears the stale `session_id` from `sessionStorage`, transitions the current attempt to `Failed` (*"Session expired or server restarted; click 'New Session' or submit again with a new session"*), and acquires a fresh `web_*` session—never auto-replaying the failed request silently.
+   - When `POST /api/v1/query/stream` returns `404 SESSION_NOT_FOUND`, `app.js` clears the invalidated in-memory `session_id`, surfaces the failure clearly in `Failed` state, and acquires a fresh `web_*` session for a **subsequent** user submission—never silently replaying the failed query.
 
 ### 7.3 Expected Redis Cache Demonstration & Eligibility Distinction
 
@@ -364,7 +379,7 @@ As verified in `src/atlasrag/services/cache/session.py` and `policy.py`:
 
 ---
 
-## 8. Safe Answer & Citation Rendering + CSP (`D12-05`) `[PROPOSED_DECISION — AWAITING_OWNER_APPROVAL]`
+## 8. Safe Answer & Citation Rendering + CSP (`D12-05`) `[OWNER_APPROVED_FOR_WP_A]`
 
 ### 8.1 Zero-`innerHTML` Minimal Safe Markdown Renderer
 
@@ -392,7 +407,7 @@ Supported constructs in `FinalResponse.answer_text`:
   - **Never** generate `file://` hyperlinks.
 - **Web citations (`source_kind === "WEB"`):**
   - Render `citation_id`, `title`, and `domain` via `textContent`.
-  - Validate `citation.url` via `new URL(citation.url)`: render an `<a target="_blank" rel="noopener noreferrer">` link **only** when `parsed.protocol === "http:" || parsed.protocol === "https:"`. Reject `javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, and unparseable strings (rendering inert text + `[unsafe URL blocked]`).
+  - Validate `citation.url` via `new URL(citation.url)`: render an `<a target="_blank" rel="noopener noreferrer">` link **only** when `(parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password`. Reject `javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, userinfo-bearing URLs, and unparseable strings (rendering inert text + `[unsafe URL blocked]`).
 
 ### 8.3 Minimal Content Security Policy & Security Headers
 
@@ -407,11 +422,12 @@ Cache-Control: no-store
 
 ---
 
-## 9. Control Plane Security & Bounded Health Polling (`D12-06`) `[ACCEPTED_CONTRACT + PROPOSED_DECISION]`
+## 9. Control Plane Security & Bounded Health Polling (`D12-06`) `[ACCEPTED_CONTRACT + OWNER_APPROVED_FOR_WP_A]`
 
 - **Zero Control-Plane Exposure (`[ACCEPTED_CONTRACT]`):** Browser code has no access to `~/.local/state/atlasrag/control.token`, `server.json`, DeepSeek keys, database DSNs/passwords, process IDs, or Redis internal keys. No UI controls or JS calls exist for `/api/v1/control/sync`, `/recover`, `/shutdown`, or `/operations/*`.
-- **Bounded Health Polling (`[PROPOSED_DECISION — AWAITING_OWNER_APPROVAL]`):**
+- **Bounded Health Polling (`[OWNER_APPROVED_FOR_WP_A]`):**
   - Poll `GET /api/v1/status` (defaults to `refresh=false` -> server-side `HealthRegistry.refresh_if_stale()`) every `5,000 ms` using `setTimeout` chained **after** the previous poll settles (zero overlapping polls, `3,000 ms` `AbortSignal.timeout`).
+  - Handle the full `RuntimeMode` vocabulary (`STARTING`, `SERVING`, `DRAINING`, `MAINTENANCE`, `BLOCKED`, `SHUTTING_DOWN`) and never equate `mode === "SERVING"` alone with `ready === true`.
   - Pause polling when `document.visibilityState === "hidden"`, and trigger one immediate bounded poll when returning to `"visible"` or after a query finishes/fails.
   - Manual `Refresh Status` button calls `GET /api/v1/status?refresh=true` with a `1.5s` client-side cooldown matching `ServerConfig.min_manual_refresh_interval_seconds = 1.0`.
   - Never executes paid DeepSeek probes.
@@ -445,7 +461,7 @@ Verified directly from `src/atlasrag/providers/embedding/qwen.py`, `src/atlasrag
 - **Web Evidence (`WebEvidenceProfile` + `answer.web_evidence_strategy`):** Proposed `"sanitized-content"` (`DirectWebEvidenceStrategy`, `top_k=5`, `fetch_timeout_seconds=5.0`, `total_content_chars=12000`) -> **0** extra DeepSeek summarization calls.
 - **Query Rewrite & Generation (`DeepSeekQueryRewriteProvider` + `DeepSeekGenerationProvider`):** `temperature=0.0`, `response_format={"type":"json_object"}`, rewrite `max_tokens=256` (`max_retries=1`), generation `max_tokens=1024` (`max_retries=2`), `AnswerProfile(max_regenerations=1)`.
 
-### 10.3 Proposed Bounded Demonstration Corpus (`PROPOSED_DECISION — AWAITING_OWNER_APPROVAL`)
+### 10.3 Proposed Bounded Demonstration Corpus (`OD12-02: FIXTURE_CONCEPT_ACCEPTED / REAL_EXECUTION_DEFERRED`)
 
 Four tiny synthetic, non-sensitive English technical-manual documents (`< 2 KiB` each, `< 5 KiB` total) using native `MarkdownParser` (`.md`) and `TextParser` (`.txt`):
 
@@ -474,7 +490,7 @@ Four tiny synthetic, non-sensitive English technical-manual documents (`< 2 KiB`
 
 | Scenario | Browser Action & Input | Expected Pipeline Path | Expected Browser Result & Evidence |
 |---|---|---|---|
-| **A1 — Local RAG (Filtered)** | Session A: submit `"What is the Helios Gateway telemetry port and maintenance window?"` with `filters={"source_type": "MD", "file_name": "01_helios_overview.md"}`. | `MISS` -> Query Rewrite -> Hybrid Dense (Qwen) + BM25 + BGE Reranker -> `SUFFICIENT` -> `ANSWER` -> DeepSeek -> Review + Resolver | Answer states `9443` and `Sunday 02:00 UTC`; `[L1]` cites `01_helios_overview.md` with `heading="Telemetry & Ports"`; SSE `accepted -> progress -> final`. |
+| **A1 — Local RAG (Filtered)** | Session A: submit `"What is the Helios Gateway telemetry port and maintenance window?"` with `filters={"source_type": "MD", "file_name": "01_helios_overview.md"}`. | `MISS` -> Query Rewrite -> Hybrid Dense (Qwen) + BM25 + BGE Reranker -> `SUFFICIENT` -> `ANSWER` -> DeepSeek -> Review + Resolver | Answer states `9443` and `Sunday 02:00 UTC`; `[L1]` cites `01_helios_overview.md` with `heading="Telemetry & Ports"`; SSE `accepted -> progress -> final`. Preserves `QueryFilters` and `CorrectiveRoutingService` soft-fallback semantics (`file_name` is a retrieval filter, never a hard-authorization constraint). |
 | **A2 — Local RAG (Multi-Doc)** | Session A: submit `"Which telemetry port does Aurora Batch Scheduler depend on, and what are Aurora's heartbeat interval and Helios Gateway's warmup time?"` (`filters=null`). | `MISS` -> Hybrid retrieval across `01_helios_overview.md` + `03_aurora_scheduler_notes.txt` -> BGE -> DeepSeek | Synthesizes `9443`, `12 seconds`, and `18 seconds` with distinct `[L1]`, `[L2]` citations across both `.md` and `.txt` files. |
 | **B — Redis Cache & Isolation** | 1) Session A repeats exact A1 query (`Q1`); 2) Click `New Session` (`Session B`); 3) Session B submits exact `Q1`; 4) Session B repeats exact `Q1`. | 1) `HIT` (0 LLM/GPU calls); 2) `DELETE A` + `POST` B; 3) `MISS`; 4) `HIT` (0 LLM/GPU calls) | `Session A: MISS -> HIT`, `Session B: MISS -> HIT`; distinct `trace_id`s on every response; SSE on `HIT` shows `accepted -> final` without fabricated retrieval stages; Redis key verified. |
 | **C — Web Fallback** | Session B: submit non-sensitive out-of-KB query `"What HTTP status code number is defined for Too Many Requests in RFC 6585?"` (`filters=null`). | `MISS` -> Local retrieval (`INSUFFICIENT`) -> `ROUTING: WEB` -> `SearXNG` + `SafeHttpFetcher` + `DirectWebEvidenceStrategy` -> DeepSeek | Answer states `429` with valid `[W*]` Web citation(s) (`title`, `domain`, `https://` link); `cache_status="MISS"` (ineligible due to `WEB_INVOKED`; not cached). |
@@ -503,21 +519,21 @@ Inspected `src/atlasrag/runtime/production.py` (`build_default_business`) and `s
 ### 11.2 Proposed Execution Budget & Caps
 
 - **Confirmed Model Configuration Requirement:** Owner must confirm `DEEPSEEK_MODEL_ID` (recommended: `deepseek-flash` matching Stage 9 pilot `stage-09-pilot-run`, with `answer.web_evidence_strategy = "sanitized-content"`).
-- **Registered Queries & Nominal Calls:**
-  - `6` core acceptance queries (`A1` MISS, `A2` MISS, `B-A` HIT, `B-B1` MISS, `B-B2` HIT, `C` Web MISS) + `1` cancellation exercise (`D2`, `0–2` calls depending on cancel timing) = **4–5 LLM-invoking misses** -> **8–10 nominal DeepSeek HTTP calls** (~1,500–2,000 combined tokens per MISS query -> **~8,000–14,000 nominal total tokens**).
-- **Proposed Hard Execution Caps (Client/Runner Stop Limits):**
-  - Maximum registered browser submissions: **8** (`7` planned + `1` recovery slot).
-  - Maximum DeepSeek HTTP attempts (including retries/regenerations): **24 calls**.
-  - Maximum combined input + output tokens: **40,000 tokens**.
-  - Pricing reference: Historical repo record `https://api-docs.deepseek.com/quick_start/pricing` (fetched `2026-11-20` in `docs/stages/stage-09-pilot-preflight.md`: `deepseek-flash` peak cache-miss input `$0.30 / 1M`, output `$1.20 / 1M`; verify current `2026-11-30` pricing at WP-B authorization).
-  - **Nominal estimated cost** (at Stage 9 `deepseek-flash` rates, ~11,000 input + ~2,000 output tokens): **~$0.006 USD** (`< $0.02 USD` even with `D2`).
-  - **Proposed conservative local spending cap:** **`$0.10 USD`** (worst-case 40,000 tokens all at `$1.20/M` output = `$0.048`, rounded to `$0.10 USD`).
-- **Billing-Limit Distinction & Unknown-Usage Handling:**
-  - Local token/cost accounting is a client-side stop guard on DeepSeek's returned `usage` object (`prompt_tokens`, `completion_tokens`), **not** a provider-enforced billing ceiling; the owner's DeepSeek console balance/limit remains authoritative.
-  - If any response omits `usage`, count worst-case upper bound (`max_tokens` output + byte-length/3 prompt estimate), record `USAGE_UNKNOWN`, and stop immediately if cumulative conservative bound reaches `$0.10 USD` or `24` calls.
+- **Registered Queries & Scenario-Count Resolution Requirement (`WP-B`):**
+  - The current design lists `6` core acceptance queries (`A1` MISS, `A2` MISS, `B-A` HIT, `B-B1` MISS, `B-B2` HIT, `C` Web MISS) plus `1` cancellation exercise (`D2`, `0–2` calls depending on abort timing) and `1` recovery slot (`8` total max submissions). Before `WP-B` real-execution authorization, `WP-B` planning must freeze the exact registered submission sequence (reconciling `6` vs `7` vs `8` submissions cleanly) and implement pre-request call admission without modifying production provider contracts during `WP-A`.
+  - Nominal estimate: `4–5` LLM-invoking misses -> `8–10` nominal DeepSeek HTTP calls (~8,000–14,000 combined tokens).
+- **Proposed Stopping Thresholds (Non-Authoritative Proposals — `OD12-03: DEFERRED`):**
+  - Proposed maximum registered browser submissions: **8** (exact registered list to be frozen in `WP-B` planning).
+  - Proposed DeepSeek HTTP admission limit (including retries/regenerations): **24 calls**.
+  - Proposed combined input + output token stopping threshold: **40,000 tokens**.
+  - Pricing reference: Historical repo record `https://api-docs.deepseek.com/quick_start/pricing` (fetched `2026-11-20` in `docs/stages/stage-09-pilot-preflight.md`: `deepseek-flash` peak cache-miss input `$0.30 / 1M`, output `$1.20 / 1M`; verify current pricing at `WP-B` authorization).
+  - **Nominal estimated cost** (at Stage 9 `deepseek-flash` rates): **~$0.006 USD** (`< $0.02 USD` even with `D2`).
+  - **Proposed estimated-cost stopping threshold:** **`$0.10 USD`** (client-side stopping threshold only).
+- **Valid Paid-Execution Plan Requirements (`WP-B` Planning Gate):**
+  - A valid `WP-B` paid-execution plan must specify: (1) an exact frozen registered submission sequence, (2) pre-request call admission before every provider HTTP attempt, (3) accounting for **all** actual provider HTTP attempts (including query rewrite retries, answer regenerations, and transient HTTP retries), (4) truthful handling when `usage` is missing or partial (flagging `USAGE_UNKNOWN` and stopping before further dispatches rather than claiming `byte-length/3` as a guaranteed token upper bound), and (5) explicit treatment of any possible token or cost overshoot (noting that client stopping thresholds cannot guarantee an absolute provider bill once an in-flight HTTP request is dispatched).
 - **Stop Conditions & Failure Policy:**
-  - Abort immediately on `401/403` (`ConfigurationError`), `402`/billing failure, `> 24` DeepSeek HTTP calls, `> 40,000` tokens, or `> $0.10 USD` conservative bound.
-  - Never silently rerun failed paid queries or add unapproved paid smoke tests.
+  - Abort immediately on `401/403` (`ConfigurationError`), `402`/billing failure, reaching the pre-request admission cap, or hitting the token/estimated-cost stopping threshold.
+  - Never silently rerun failed paid queries or add unapproved paid smoke tests, and never modify production providers to implement budget accounting during `WP-A`.
 
 ---
 
@@ -535,38 +551,41 @@ Explicit boundary: Stage 12 does **not** run multi-session GPU VRAM/OOM stress t
 
 ---
 
-## 13. Browser & Automated Verification Strategy (`D12-08`) `[PROPOSED_DECISION — AWAITING_OWNER_APPROVAL]`
+## 13. Browser & Automated Verification Strategy (`D12-08`) `[OWNER_APPROVED_FOR_WP_A]`
 
 ### 13.1 Offline Deterministic Tests (`tests/stage12/`, part of `make verify`)
 
-1. **Static Asset & Security Tests (`test_web_assets_and_security.py`):**
+1. **Static Asset & Packaging Security Tests (`test_web_assets_and_security.py`):**
    - `GET /`, `GET /static/app.css`, `GET /static/app.js` return `200`, exact media types, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and strict `Content-Security-Policy` on `GET /`.
    - Path traversal (`/static/../app.py`), unknown static paths, and `knowledge_directory` filenames return `404` JSON.
    - `_LocalSecurityMiddleware` rejects invalid `Host` (`403`) on `GET /` and `GET /static/*`, and rejects cross-origin `Origin` on `POST /api/v1/sessions` / `POST /api/v1/query/stream`.
-   - `importlib.resources.files("atlasrag.server.web")` loads all 3 assets cleanly; `index.html` contains zero inline `<script>`/`<style>`/`on*=` attributes; `app.js` contains zero `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`control.token` references.
+   - **Installed-wheel verification:** Builds an actual wheel from the repository and verifies in an isolated non-repo directory (`outside source checkout`) that `atlasrag.server.web` resources load via `importlib.resources` and serve `200` over `create_app()`.
+   - `index.html` contains zero inline `<script>`/`<style>`/`on*=` attributes; `app.js` contains zero `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`eval`/`control.token` references.
    - `scripts/check_import_boundaries.py` passes (`make architecture-check`).
-2. **JS Client Unit Tests (`tests/stage12/web_client.test.mjs` — zero npm packages, Node built-in `node:test`):**
-   - Incremental SSE parser: multi-byte UTF-8 split across chunks, event boundaries split across chunks, multiple events in one chunk, `\r\n` / `\n` / `\r` (including split `\r`+`\n`), `: heartbeat` comments, `accepted`-first enforcement, non-fabrication on `HIT`, malformed JSON & truncated stream failures, bounded buffer limits.
-   - Safe Markdown & Citation renderer (tested with lightweight DOM stub or Playwright): raw `<script>` / `<img onerror>` / `<iframe>` rendered as plain text, `[L1]`/`[W1]` matched only against `citations`, `javascript:` / `data:` URLs blocked, missing `source_anchor` fields not fabricated, zero `file://` links.
-   - Request & Session logic: exact raw query preservation, empty `QueryFilters` omission, `sessionStorage` tab isolation, `AbortController` cancel state wording, no auto-replay on failure/cancel.
+2. **JS Client Unit Tests (`tests/stage12/web_client.test.mjs` — zero npm packages, Node `v22.22.2` built-in `node:test`):**
+   - Incremental SSE parser: multi-byte UTF-8 split across chunks, invalid UTF-8 rejection, event boundaries split across chunks, multiple events in one chunk, `\r\n` / `\n` / `\r` (including split `\r`+`\n`), `: heartbeat` comments, unknown nonessential SSE fields, `accepted`-first enforcement, trace/session consistency, duplicate `accepted`/terminal rejection, progress-after-terminal rejection, `elapsed_ms` finite non-negative validation, `ApiErrorResponse` vs `SseErrorEvent` handling, cache-`HIT` non-fabrication, malformed JSON & truncated stream failures, bounded buffer limits.
+   - Request ownership & session serialization: invocation generation counter discarding delayed callbacks after cancel + immediate resubmit or `New Session`, serialized session initialization/replacement, `AbortController` cancel state wording, no auto-replay on failure/cancel.
+   - Safe Markdown & Citation renderer: raw `<script>` / `<img onerror>` / `<iframe>` rendered via `textContent`, `[L1]`/`[W1]` matched only against current `citations`, arbitrary Markdown URLs never turned into clickable links, `javascript:` / `data:` / userinfo URLs blocked, missing `source_anchor` fields not fabricated, zero `file://` links, exact raw query preservation, optional `QueryFilters` serialization.
 
 ### 13.2 Real-Browser & Isolated Infrastructure Verification
 
-- **Real-Browser Offline E2E (`WP-A`):** Run `atlasrag serve` (fake models/providers or isolated Compose PG/Milvus/Redis) against real headless Chromium (`ms-playwright/chromium-1223` already present in `~/.cache/ms-playwright/`) via `uv run --with playwright` (proposed without adding `playwright` to `pyproject.toml` unless owner prefers `OD12-04 = B`) to exercise real DOM rendering, Fetch `ReadableStream` SSE parsing, `sessionStorage` multi-tab `MISS -> HIT` isolation, adversarial XSS fixtures, and real browser `Cancel` button abort.
-- **Real-Infra Integration (`tests/integration/test_stage12_web_demo_e2e.py`):** Extends `scripts/stage10_isolation.py` / `stage11_verify.sh` isolation to verify `GET /` + `/static/*` + `/api/v1/*` with real PG/Milvus/Redis (`remaining=0`).
-- **Owner-Authorized Bounded Real-Model E2E (`WP-B`):** Executes Scenarios A–E in real browser against real Qwen + BGE + DeepSeek + SearXNG + PG + Milvus + Redis under Section 11 budget caps.
-- **Preserved Regression Gates:** `make verify`, `make test-stage11`, `make architecture-check`, and `12/12` Stage 9 artifact integrity remain mandatory.
+- **Real-Browser Offline E2E (`tests/stage12/test_web_browser_e2e.py` — `OD12-04: APPROVED_OPTION_A`):**
+  - Uses pinned `playwright==1.60.0` (matching cached `chromium-1223` / `chromium_headless_shell-1223`, `Google Chrome for Testing 148.0.7778.96`) in an ephemeral/test-only environment without modifying `pyproject.toml` or `uv.lock`.
+  - Runs against live `atlasrag serve` / Uvicorn loopback transport with offline business substitutes, exercising real DOM rendering, Fetch `ReadableStream` SSE parsing, page-local in-memory session isolation across ordinary tabs, duplicated tabs, and page reloads, cancel + immediate resubmit/New Session ownership races, adversarial XSS & unsafe URL fixtures, bounded visible-tab polling & manual refresh cooldown, and screenshot/DOM/console capture (`0` CSP/JS errors). Mandatory browser evidence is executed and never waived via optional skips.
+- **Real-Infra Integration (`tests/integration/test_stage12_web_demo_e2e.py`):** Reuses `scripts/stage10_isolation.py` isolation against real PostgreSQL, Milvus, and Redis with deterministic offline model substitutes, verifying `GET /` + `/static/*` + `/api/v1/*`, `Session A (MISS -> HIT)`, `Session B (MISS -> HIT)`, distinct `trace_id`s, `0` extra generation calls on `HIT`, truthful browser `cache_status`, and complete teardown (`remaining=0`).
+- **Owner-Authorized Bounded Real-Model E2E (`WP-B` — `NOT_AUTHORIZED`):** Executes Scenarios A–E against real Qwen + BGE + DeepSeek + SearXNG + PG + Milvus + Redis only after separate `WP-B` authorization.
+- **Preserved Regression Gates:** `make verify`, `make architecture-check`, `make test-stage11`, `make test-stage10`, Stage 8 cache regressions, and `12/12` Stage 9 artifact integrity remain mandatory.
 
 ---
 
-## 14. Required Owner Decisions (Unapproved Proposals)
+## 14. Owner Decision Closure (`OD12-01`..`OD12-04`)
 
-| Decision ID | Topic | Proposed Option (Awaiting Owner Decision) |
+| Decision ID | Disposition | Summary |
 |---|---|---|
-| `OD12-01` | Static Asset Layout & Tab Session Persistence | Serve `src/atlasrag/server/web/{index.html,app.css,app.js}` via allowlisted routes + `importlib.resources` + `pyproject.toml` `package-data`; store `web_*` `session_id` in tab-scoped `sessionStorage` (no transcripts persisted). |
-| `OD12-02` | Bounded KB Fixture Corpus | Use the 4 proposed synthetic `.md`/`.txt` files (`01_helios_overview.md`, `02_helios_cache_policy.md`, `03_aurora_scheduler_notes.txt`, `04_borealis_storage.md`) in an isolated Stage 12 KB directory, ingested via `atlasrag sync` and torn down after WP-B. |
-| `OD12-03` | Real-Model & Paid API Execution Authorization | Authorize `uv sync --frozen --group indexing-embedding`, one-time HF download of pinned Qwen3-Embedding-0.6B + BGE-reranker-v2-m3 revisions, confirmed `DEEPSEEK_MODEL_ID` (recommended `deepseek-flash`) with `web_evidence_strategy="sanitized-content"`, and hard caps (`8` submissions, `24` DeepSeek HTTP calls, `40,000` tokens, `$0.10 USD`). |
-| `OD12-04` | Browser Verification Tooling | Run zero-dependency `node --test` JS unit checks (skipped cleanly if `node` absent) + real headless Chromium acceptance via ephemeral `uv run --with playwright` against cached Chromium `1223` (Option A: no `pyproject.toml` dev dependency change) OR add `playwright` to `[dependency-groups].dev` (Option B). |
+| `OD12-01` | **`APPROVED_WITH_CLARIFICATION`** | Approved static HTML/CSS/JS under `src/atlasrag/server/web/`, explicit 3-route static allowlist, `importlib.resources`, setuptools `package-data`, and zero new production dependencies. **Clarification:** replaced `sessionStorage` with **page-local in-memory session ownership** so duplicated tabs/openers never inherit another page's session ID and reloads obtain a fresh session without `unload` handler reliance. |
+| `OD12-02` | **`FIXTURE_CONCEPT_ACCEPTED / REAL_EXECUTION_DEFERRED`** | 4-file synthetic `.md`/`.txt` fixture concept accepted; exact contents, SHA-256 hashes, registered queries, and real ingestion remain gated on `WP-B`. `WP-A` uses temporary synthetic offline/fake-model fixtures only. |
+| `OD12-03` | **`DEFERRED`** | Proposed `deepseek-flash`, `sanitized-content` strategy, HF model staging, and stopping thresholds (`$0.10 USD`, `24` HTTP calls, `40,000` tokens, `8` submissions) remain unapproved proposals; zero paid calls or production budget-accounting changes in `WP-A`. |
+| `OD12-04` | **`APPROVED_OPTION_A`** | Test-only vanilla JS (`node --test`, `Node v22.22.2`) + ephemeral pinned `playwright==1.60.0` against cached Chromium `1223` (`148.0.7778.96`) with zero changes to `pyproject.toml` dependencies or `uv.lock`; mandatory browser evidence required and never waived. |
 
 ---
 

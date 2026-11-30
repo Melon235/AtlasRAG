@@ -35,7 +35,7 @@ green remote CI result.
   - [stage-11-closeout/CLOSEOUT_REPORT.md](stage-11-closeout/CLOSEOUT_REPORT.md)
   - [stage-11-closeout/ACCEPTANCE_AUDIT.md](stage-11-closeout/ACCEPTANCE_AUDIT.md)
   - [stage-11-closeout/STAGE_12_HANDOFF.md](stage-11-closeout/STAGE_12_HANDOFF.md)
-- **Stage 12 Detailed Design (`READY_FOR_OWNER_REVIEW` — implementation `NOT_STARTED`):**
+- **Stage 12 Detailed Design (`ACCEPTED_WITH_CLARIFICATIONS` — `WP-A` `AUTHORIZED`; `WP-B`/`WP-C` `NOT_STARTED`):**
   - [stage-12-web-demo-rag-acceptance.md](stage-12-web-demo-rag-acceptance.md)
   - [stage-12-acceptance.md](stage-12-acceptance.md)
   - [2026-11-30-stage-12-web-demo-rag-acceptance.md](../superpowers/plans/2026-11-30-stage-12-web-demo-rag-acceptance.md)
@@ -46,7 +46,7 @@ green remote CI result.
 |---|---|---|---|
 | `10` | Application Runtime Foundation | **COMPLETE / ACCEPTED / MERGED** | In-process `ApplicationComposition`, `ApplicationCoordinator`, ownership lock, gate, freshness barrier, caches (`PR #11` merged at `833d1150`) |
 | `11` | Local Application Server | **COMPLETE / ACCEPTED / MERGED** | Long-lived loopback runtime-owning FastAPI + Uvicorn server (`atlasrag serve`), `/api/v1/*` HTTP/SSE contract, process-local sessions & operations, local transport auth, thin operational CLI, `D11-02-AMENDMENT-01` post-release instance receipts (`PR #13` merged at `d2b7e8cb`) |
-| `12` | Web Demo and Existing RAG Acceptance | `DESIGN_READY_FOR_OWNER_REVIEW` | Lightweight same-origin Web Demo (static HTML/CSS/JS, Fetch, safe Markdown, minimal SSE) + bounded real-model/real-KB end-to-end RAG demonstration (Qwen/BGE/generation/Redis cache/citations); maintenance remains CLI-only (`WP-A`..`WP-C` `NOT_STARTED`) |
+| `12` | Web Demo and Existing RAG Acceptance | `WP-A_AUTHORIZED` | Lightweight same-origin Web Demo (static HTML/CSS/JS, Fetch, safe Markdown, minimal SSE, page-local memory sessions) + deferred bounded real-model/real-KB end-to-end RAG acceptance (`WP-B`/`WP-C` `NOT_STARTED`) |
 | `13` | Domain-Aware RAG MCP Server | `DEFERRED` | Separately designed domain-aware inbound MCP retrieval module (`search_domain_docs`, `search_external_evidence`, zero-trust ACLs/metadata pre-filtering, canonical evidence validation, permission-aware Evidence Cache, domain epochs) |
 | `14` | Deployment and Final Integration | `NOT_STARTED` | Coordinated backup/restore, full RTX 3070 8GB VRAM/OOM validation, real MinerU subprocess settlement, dual-entrypoint Web+MCP concurrency/isolation, transferred Stage 9 `S9-17`/`S9-21` performance, Final Part IV Acceptance (`§94`) |
 

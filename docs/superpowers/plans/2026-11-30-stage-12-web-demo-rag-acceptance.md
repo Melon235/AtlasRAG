@@ -1,12 +1,12 @@
 # Stage 12 Implementation Plan — Lightweight Web Demo & Existing RAG Acceptance
 
-- **Status:** `READY_FOR_OWNER_APPROVAL` (**Do NOT begin `WP-A`, `WP-B`, or `WP-C` implementation, GPU model loading, fixture ingestion, or paid API execution until explicit owner authorization**)
+- **Status:** `ACCEPTED_WITH_CLARIFICATIONS` (**`WP-A` `AUTHORIZED`**; **`WP-B` & `WP-C` `NOT_STARTED`** — do NOT run real GPU model loading, model downloads, real-model fixture ingestion, or paid API execution without separate explicit `WP-B` owner authorization)
 - **Repository / Branch:** `Melon235/AtlasRAG` / `stage/12-web-demo-rag-acceptance`
 - **Accepted `main` Baseline:** `d2b7e8cb6f0edd3cff032f1cca599773a5d4ed84` (`PR #13` merged)
 - **Design Specification:** [`docs/stages/stage-12-web-demo-rag-acceptance.md`](../../stages/stage-12-web-demo-rag-acceptance.md)
 - **Acceptance Matrix:** [`docs/stages/stage-12-acceptance.md`](../../stages/stage-12-acceptance.md)
 - **Scope Refinement:** [`docs/architecture/ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md`](../../architecture/ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md)
-- **Open Owner Decisions Required Before Execution:** `OD12-01` (Static layout & `sessionStorage`), `OD12-02` (4-file KB fixture), `OD12-03` (Real-model & `$0.10 USD` paid API budget), `OD12-04` (Browser test tooling)
+- **Owner Decisions Closed:** `OD12-01 = APPROVED_WITH_CLARIFICATION` (page-local in-memory session ownership), `OD12-02 = FIXTURE_CONCEPT_ACCEPTED / REAL_EXECUTION_DEFERRED`, `OD12-03 = DEFERRED`, `OD12-04 = APPROVED_OPTION_A` (Node `v22.22.2` + ephemeral `playwright==1.60.0` + cached Chromium `1223`)
 
 ---
 
@@ -55,7 +55,7 @@ Implementation proceeds sequentially across three small, strictly bounded Work P
   - `__init__.py`
   - `index.html` (semantic single-page layout; zero inline `<script>`/`<style>`/`on*=` attributes)
   - `app.css` (simple responsive styles, clear status badges, citation cards)
-  - `app.js` (vanilla ES module implementing: tab-scoped `sessionStorage` session lifecycle + `New Session`, bounded visible-tab `GET /api/v1/status` polling + cooldown-debounced manual refresh, raw `QueryRequest` + optional `QueryFilters` construction, `Fetch` + `ReadableStream` incremental SSE parser + `AbortController` cancellation, 9-state UI state machine, zero-`innerHTML` safe Markdown renderer, Local `[L*]` and validated `http:`/`https:` Web `[W*]` citation cards, bounded in-memory turn log).
+  - `app.js` (vanilla ES module implementing: **page-local in-memory session ownership** + serialized `New Session`, bounded visible-tab `GET /api/v1/status` polling + cooldown-debounced manual refresh, raw `QueryRequest` + optional `QueryFilters` construction, `Fetch` + `ReadableStream` incremental SSE parser + invocation ownership counter + `AbortController` cancellation, 9-state UI state machine, zero-`innerHTML` safe Markdown renderer, Local `[L*]` and validated `http:`/`https:` Web `[W*]` citation cards, bounded in-memory turn summary).
 - Update `pyproject.toml` `[tool.setuptools.package-data]` to include `atlasrag.server.web` static assets (zero new dependencies).
 - Update `src/atlasrag/server/app.py` (`create_app`) to register explicit allowlisted static routes (`GET /`, `GET /static/app.css`, `GET /static/app.js`) loaded via `importlib.resources.files("atlasrag.server.web")`, returning strict CSP, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
 - Add offline deterministic tests (`tests/stage12/`), JS unit tests (`tests/stage12/web_client.test.mjs`), real-browser offline/isolated-infra tests, and isolated real-PG/Milvus/Redis E2E tests (`tests/integration/test_stage12_web_demo_e2e.py`).
@@ -73,13 +73,14 @@ Implementation proceeds sequentially across three small, strictly bounded Work P
   - `src/atlasrag/server/web/app.js`
 - Updated production files:
   - `src/atlasrag/server/app.py` (3 allowlisted static GET routes + security headers only)
-  - `pyproject.toml` (`[tool.setuptools.package-data]` only; or `[dependency-groups].dev` only if `OD12-04 = B`)
-- New test / verification files:
+  - `pyproject.toml` (`[tool.setuptools.package-data]` only; zero new production or dev dependencies)
+- New / updated test & verification files:
   - `tests/stage12/__init__.py`
   - `tests/stage12/test_web_assets_and_security.py`
   - `tests/stage12/web_client.test.mjs`
-  - `tests/stage12/test_web_browser_e2e.py` (real headless Chromium offline/fake-provider browser E2E, skipped or run per `OD12-04`)
+  - `tests/stage12/test_web_browser_e2e.py` (real headless Chromium `148.0.7778.96` via pinned `playwright==1.60.0` per `OD12-04`)
   - `tests/integration/test_stage12_web_demo_e2e.py` (isolated real PG/Milvus/Redis + `GET /` + `/api/v1/*`)
+  - `Makefile`, `scripts/stage10_isolation.py` (`stage1[012]` prefix), `scripts/stage12_verify.sh`, `.github/workflows/integration.yml` (additive `stage12-web-demo` job), `tests/test_ci_workflow.py` (preserving all Stage 2–11 assertions).
 
 ### Allowed Production Changes
 
@@ -88,8 +89,8 @@ Implementation proceeds sequentially across three small, strictly bounded Work P
 ### Verification & Acceptance Criteria (`WP-A`)
 
 - `make verify` (`ruff format --check .`, `ruff check .`, `mypy src/atlasrag scripts tests`, `make architecture-check`, `pytest` including `tests/stage11/` and `tests/stage12/`) passes cleanly.
-- Built wheel / `importlib.resources` check confirms static assets resolve outside source checkout.
-- Headless Chromium verifies all 9 UI states, Fetch SSE parsing, `AbortController` cancel, tab isolation (`Session A` vs `Session B`), XSS neutralization, unsafe URL rejection, and 0 console/CSP errors against fake/isolated backend.
+- Built wheel verification confirms static assets resolve via `importlib.resources` and serve `200` **outside** the source checkout.
+- `node --test tests/stage12/web_client.test.mjs` (`Node v22.22.2`) and real headless Chromium (`playwright==1.60.0`, `148.0.7778.96`) verify all 9 UI states, Fetch SSE parsing, `AbortController` cancel & stale-callback races, ordinary/duplicated-tab/reload page-local session isolation (`Session A` vs `Session B`), XSS neutralization, unsafe URL rejection, and `0` console/CSP errors against offline/isolated backend (mandatory browser evidence never waived).
 - Covers `S12-01` through `S12-09` (offline/fake-provider) and `S12-12` (isolated real Redis).
 
 ### Stop Conditions
@@ -102,9 +103,9 @@ Implementation proceeds sequentially across three small, strictly bounded Work P
 
 ### Authorization Gate (Mandatory)
 
-`WP-B` **must not start** until the owner explicitly approves:
-1. Exact 4-file fixture corpus (`OD12-02`).
-2. `DEEPSEEK_MODEL_ID`, `web_evidence_strategy="sanitized-content"`, `uv sync --frozen --group indexing-embedding`, HF snapshot pre-staging for Qwen/BGE, and the hard paid-execution budget (`8` submissions, `24` DeepSeek HTTP calls, `40,000` tokens, `$0.10 USD`) (`OD12-03`).
+`WP-B` **must not start** until the owner explicitly approves a finalized `WP-B` execution plan resolving:
+1. Exact 4-file fixture contents, SHA-256 hashes, and isolated ingestion target (`OD12-02`).
+2. Confirmed `DEEPSEEK_MODEL_ID`, `web_evidence_strategy`, `uv sync --frozen --group indexing-embedding`, HF snapshot pre-staging for Qwen/BGE, exact registered submission sequence (reconciling scenario counts), pre-request provider HTTP admission accounting (including retries/regenerations), truthful unknown-usage handling, explicit overshoot treatment, and verified current pricing (`OD12-03`).
 
 ### Scope
 
