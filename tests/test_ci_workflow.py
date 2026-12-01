@@ -231,7 +231,7 @@ def test_stage10_ci_uses_isolated_real_services_and_cleanup() -> None:
 
 def test_stage11_ci_uses_isolated_real_services_and_cleanup(tmp_path: Path) -> None:
     workflow = INTEGRATION_WORKFLOW.read_text(encoding="utf-8")
-    stage11 = _job(workflow, "stage11-server")
+    stage11 = _job(workflow, "stage11-server", "stage12-web-demo")
     verify_script = (REPOSITORY_ROOT / "scripts" / "stage11_verify.sh").read_text(
         encoding="utf-8"
     )
@@ -307,3 +307,63 @@ def test_stage11_ci_uses_isolated_real_services_and_cleanup(tmp_path: Path) -> N
         check=False,
     )
     assert rejected.returncode != 0
+
+
+def test_stage12_ci_uses_isolated_real_services_and_cleanup(tmp_path: Path) -> None:
+    workflow = INTEGRATION_WORKFLOW.read_text(encoding="utf-8")
+    stage12 = _job(workflow, "stage12-web-demo")
+    verify_script = (REPOSITORY_ROOT / "scripts" / "stage12_verify.sh").read_text(
+        encoding="utf-8"
+    )
+    makefile = (REPOSITORY_ROOT / "Makefile").read_text(encoding="utf-8")
+
+    for reference in (
+        CHECKOUT_REFERENCE,
+        SETUP_PYTHON_REFERENCE,
+        SETUP_UV_REFERENCE,
+        SETUP_GO_REFERENCE,
+    ):
+        assert reference in stage12
+    assert "make test-stage12-integration" in stage12
+    assert (
+        "COMPOSE_PROJECT_NAME: atlasrag-stage12-ci-${{ github.run_id }}-"
+        "${{ github.run_attempt }}"
+    ) in stage12
+    assert "cp deploy/local/.env.example deploy/local/.env" in stage12
+    assert "logs --no-color postgres redis etcd minio milvus" in stage12
+    assert (
+        stage12.index("if: failure()")
+        < stage12.index("logs --no-color")
+        < stage12.index("if: always()")
+        < stage12.index("down -v --remove-orphans")
+    )
+    assert "postgres redis etcd minio milvus" in verify_script
+    assert "scripts/stage12_verify.sh --integration-only" in makefile
+    assert "FLUSHDB" not in verify_script
+    assert "FLUSHALL" not in verify_script
+
+    rt_ok = tmp_path / "rt-s12-ok"
+    rt_ok.mkdir()
+    isolation_script = REPOSITORY_ROOT / "scripts" / "stage10_isolation.py"
+    clean_env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "STAGE10_LOCK_DIR": str(tmp_path / "locks"),
+    }
+    accepted = subprocess.run(
+        [
+            sys.executable,
+            str(isolation_script),
+            "prepare",
+            "--runtime-dir",
+            str(rt_ok),
+            "--repository-root",
+            str(REPOSITORY_ROOT),
+            "--project-name",
+            "atlasrag-stage12-ci-123-1",
+        ],
+        capture_output=True,
+        text=True,
+        env=clean_env,
+        check=False,
+    )
+    assert accepted.returncode == 0, accepted.stderr

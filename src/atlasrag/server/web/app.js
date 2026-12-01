@@ -1,0 +1,1698 @@
+/**
+ * AtlasRAG Lightweight Web Demo (vanilla ES module).
+ *
+ * Page-local in-memory session ownership only; no sessionStorage/localStorage,
+ * no innerHTML/eval, no control-plane access, no history-aware RAG context.
+ */
+
+export const DEFAULT_MAX_QUERY_CHARS = 8192;
+export const DEFAULT_MAX_REQUEST_BYTES = 65536;
+export const MAX_SSE_EVENT_BYTES = 4300000;
+export const MAX_PROGRESS_ITEMS = 64;
+export const MAX_RECENT_TURNS = 8;
+export const STATUS_POLL_INTERVAL_MS = 5000;
+export const STATUS_FETCH_TIMEOUT_MS = 3000;
+export const MANUAL_REFRESH_COOLDOWN_MS = 1500;
+
+export const ALLOWED_SOURCE_TYPES = new Set(["PDF", "DOCX", "XLSX", "MD", "TXT"]);
+export const ALLOWED_CACHE_STATUSES = new Set(["HIT", "MISS", "BYPASSED", "UNKNOWN"]);
+export const ALLOWED_RUNTIME_MODES = new Set([
+  "STARTING",
+  "SERVING",
+  "DRAINING",
+  "MAINTENANCE",
+  "BLOCKED",
+  "SHUTTING_DOWN",
+]);
+
+export const ALLOWED_PROGRESS_STATUSES = Object.freeze({
+  DENSE: new Set(["OK", "EMPTY", "UNAVAILABLE"]),
+  BM25: new Set(["OK", "EMPTY", "UNAVAILABLE"]),
+  FUSION: new Set(["OK", "EMPTY"]),
+  RERANKER: new Set(["OK", "DEGRADED"]),
+  EVIDENCE: new Set(["OK"]),
+  SUFFICIENCY: new Set(["SUFFICIENT", "INSUFFICIENT", "AMBIGUOUS", "UNAVAILABLE"]),
+  ROUTING: new Set(["ANSWER", "RETRY_LOCAL", "WEB"]),
+  ANSWER: new Set(["SUCCESS", "SAFE_FAILURE"]),
+});
+
+const LOCAL_CITATION_RE = /^L[1-9][0-9]*$/;
+const WEB_CITATION_RE = /^W[1-9][0-9]*$/;
+const TEXT_ENCODER = new TextEncoder();
+
+export function utf8ByteLength(text) {
+  return TEXT_ENCODER.encode(String(text)).length;
+}
+
+/**
+ * Build a strict QueryRequest JSON payload preserving rawQuery verbatim.
+ */
+export function buildQueryPayload(
+  sessionId,
+  rawQuery,
+  rawFilters = null,
+  limits = {}
+) {
+  const maxChars = limits.maxQueryChars ?? DEFAULT_MAX_QUERY_CHARS;
+  const maxBytes = limits.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
+
+  if (typeof sessionId !== "string" || !sessionId.trim()) {
+    throw new Error("No active server-issued session is available.");
+  }
+  if (typeof rawQuery !== "string" || !rawQuery.trim()) {
+    throw new Error("Please enter a non-empty question before submitting.");
+  }
+  if (rawQuery.length > maxChars) {
+    throw new Error(
+      `Query exceeds the default client limit of ${maxChars} characters.`
+    );
+  }
+
+  let filters = null;
+  if (rawFilters && typeof rawFilters === "object") {
+    const clean = {};
+    if (typeof rawFilters.file_name === "string" && rawFilters.file_name.trim()) {
+      clean.file_name = rawFilters.file_name.trim();
+    }
+    if (typeof rawFilters.source_type === "string" && rawFilters.source_type.trim()) {
+      const normalizedType = rawFilters.source_type.trim().toUpperCase();
+      if (!ALLOWED_SOURCE_TYPES.has(normalizedType)) {
+        throw new Error("Selected source_type filter is invalid.");
+      }
+      clean.source_type = normalizedType;
+    }
+    if (typeof rawFilters.sheet_name === "string" && rawFilters.sheet_name.trim()) {
+      clean.sheet_name = rawFilters.sheet_name.trim();
+    }
+    if (Object.keys(clean).length > 0) {
+      filters = clean;
+    }
+  }
+
+  const payload = filters
+    ? { session_id: sessionId, query: rawQuery, filters }
+    : { session_id: sessionId, query: rawQuery };
+
+  const body = JSON.stringify(payload);
+  const byteLength = utf8ByteLength(body);
+  if (byteLength > maxBytes) {
+    throw new Error(
+      `Request payload (${byteLength} UTF-8 bytes) exceeds the default ${maxBytes}-byte limit.`
+    );
+  }
+  return { payload, body, byteLength };
+}
+
+/**
+ * Validate Web citation URLs strictly: absolute http/https, no userinfo.
+ */
+export function validateWebUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.username || parsed.password || !parsed.hostname) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Validate ApiErrorResponse ({error_code, message, trace_id, details}).
+ */
+export function parseApiErrorPayload(raw) {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+  if (typeof raw.error_code !== "string" || !raw.error_code.trim()) {
+    return null;
+  }
+  if (typeof raw.message !== "string") {
+    return null;
+  }
+  const traceId =
+    raw.trace_id === null || raw.trace_id === undefined
+      ? null
+      : typeof raw.trace_id === "string"
+        ? raw.trace_id
+        : null;
+  const details = Array.isArray(raw.details)
+    ? raw.details.filter((item) => typeof item === "string")
+    : [];
+  return {
+    error_code: raw.error_code,
+    message: raw.message,
+    trace_id: traceId,
+    details,
+  };
+}
+
+function validateCitation(raw) {
+  if (!isPlainObject(raw) || typeof raw.citation_id !== "string") {
+    return null;
+  }
+  if (raw.source_kind === "LOCAL") {
+    if (
+      !LOCAL_CITATION_RE.test(raw.citation_id) ||
+      typeof raw.file_name !== "string" ||
+      !raw.file_name.trim() ||
+      typeof raw.relative_source_path !== "string" ||
+      !raw.relative_source_path.trim() ||
+      (raw.evidence_type !== "TEXT_PARENT" && raw.evidence_type !== "TABLE")
+    ) {
+      return null;
+    }
+    if (raw.source_anchor !== null && raw.source_anchor !== undefined) {
+      if (!isPlainObject(raw.source_anchor)) {
+        return null;
+      }
+    }
+    return raw;
+  }
+  if (raw.source_kind === "WEB") {
+    if (
+      !WEB_CITATION_RE.test(raw.citation_id) ||
+      typeof raw.title !== "string" ||
+      !raw.title.trim() ||
+      typeof raw.url !== "string" ||
+      typeof raw.domain !== "string" ||
+      !raw.domain.trim()
+    ) {
+      return null;
+    }
+    return raw;
+  }
+  return null;
+}
+
+/**
+ * Validate FinalResponse and QueryResponse envelope delivered in `event: final`.
+ */
+export function validateFinalQueryResponse(raw, expectedTraceId, expectedSessionId) {
+  if (!isPlainObject(raw)) {
+    throw new Error("Final response payload must be a JSON object.");
+  }
+  if (raw.trace_id !== expectedTraceId) {
+    throw new Error("Final response trace_id does not match accepted trace_id.");
+  }
+  if (raw.session_id !== expectedSessionId) {
+    throw new Error("Final response session_id does not match active session.");
+  }
+  if (!ALLOWED_CACHE_STATUSES.has(raw.cache_status)) {
+    throw new Error("Final response cache_status is invalid.");
+  }
+  if (
+    typeof raw.elapsed_ms !== "number" ||
+    !Number.isFinite(raw.elapsed_ms) ||
+    raw.elapsed_ms < 0
+  ) {
+    throw new Error("Final response elapsed_ms must be finite and non-negative.");
+  }
+  const resp = raw.response;
+  if (
+    !isPlainObject(resp) ||
+    typeof resp.answer_text !== "string" ||
+    !resp.answer_text.trim() ||
+    !Array.isArray(resp.citations)
+  ) {
+    throw new Error("FinalResponse shape is invalid.");
+  }
+  const seenIds = new Set();
+  for (const item of resp.citations) {
+    const valid = validateCitation(item);
+    if (!valid || seenIds.has(valid.citation_id)) {
+      throw new Error("FinalResponse citations are invalid or duplicated.");
+    }
+    seenIds.add(valid.citation_id);
+  }
+  return raw;
+}
+
+/**
+ * Validate incremental SSE events for one server invocation.
+ */
+export function createInvocationStreamValidator(expectedSessionId) {
+  let acceptedTraceId = null;
+  let terminalSeen = false;
+
+  return {
+    get traceId() {
+      return acceptedTraceId;
+    },
+    get hasTerminal() {
+      return terminalSeen;
+    },
+    acceptEvent(eventName, dataText) {
+      let parsed;
+      try {
+        parsed = JSON.parse(dataText);
+      } catch {
+        throw new Error(`Malformed JSON payload in SSE '${eventName}' event.`);
+      }
+
+      if (eventName === "accepted") {
+        if (acceptedTraceId !== null || terminalSeen) {
+          throw new Error("Duplicate or out-of-order SSE 'accepted' event.");
+        }
+        if (
+          !isPlainObject(parsed) ||
+          typeof parsed.trace_id !== "string" ||
+          !parsed.trace_id.trim() ||
+          parsed.session_id !== expectedSessionId
+        ) {
+          throw new Error("Invalid SSE 'accepted' payload or session mismatch.");
+        }
+        acceptedTraceId = parsed.trace_id;
+        return { kind: "accepted", payload: parsed };
+      }
+
+      if (acceptedTraceId === null) {
+        throw new Error(`SSE '${eventName}' received before 'accepted'.`);
+      }
+      if (terminalSeen) {
+        throw new Error(`Unexpected SSE '${eventName}' received after terminal event.`);
+      }
+
+      if (eventName === "progress") {
+        if (!isPlainObject(parsed) || parsed.trace_id !== acceptedTraceId) {
+          throw new Error("SSE 'progress' trace_id mismatch.");
+        }
+        const allowed = ALLOWED_PROGRESS_STATUSES[parsed.stage];
+        if (
+          !allowed ||
+          !allowed.has(parsed.status) ||
+          !Number.isInteger(parsed.attempt) ||
+          parsed.attempt < 1 ||
+          typeof parsed.degraded !== "boolean"
+        ) {
+          throw new Error("SSE 'progress' payload failed allowlist validation.");
+        }
+        return { kind: "progress", payload: parsed };
+      }
+
+      if (eventName === "final") {
+        const validated = validateFinalQueryResponse(
+          parsed,
+          acceptedTraceId,
+          expectedSessionId
+        );
+        terminalSeen = true;
+        return { kind: "final", payload: validated };
+      }
+
+      if (eventName === "error") {
+        if (
+          !isPlainObject(parsed) ||
+          typeof parsed.error_code !== "string" ||
+          !parsed.error_code.trim() ||
+          typeof parsed.message !== "string" ||
+          "details" in parsed
+        ) {
+          throw new Error("SSE 'error' payload failed SseErrorEvent schema validation.");
+        }
+        if (
+          parsed.trace_id !== null &&
+          parsed.trace_id !== undefined &&
+          parsed.trace_id !== acceptedTraceId
+        ) {
+          throw new Error("SSE 'error' trace_id does not match accepted trace_id.");
+        }
+        terminalSeen = true;
+        return {
+          kind: "error",
+          payload: {
+            trace_id: parsed.trace_id ?? null,
+            error_code: parsed.error_code,
+            message: parsed.message,
+          },
+        };
+      }
+
+      throw new Error(`Unsupported SSE event type '${eventName}'.`);
+    },
+  };
+}
+
+/**
+ * Parse an SSE ReadableStream<Uint8Array> incrementally with bounded buffers.
+ */
+export async function parseSseStream(stream, onEvent, options = {}) {
+  const maxEventBytes = options.maxEventBytes ?? MAX_SSE_EVENT_BYTES;
+  if (!stream || typeof stream.getReader !== "function") {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const reader = stream.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+
+  let lineBuffer = "";
+  let pendingCr = false;
+  let eventName = "";
+  let dataLines = [];
+  let eventBytes = 0;
+  let sawBom = false;
+
+  const dispatchEvent = async () => {
+    if (!eventName && dataLines.length === 0) {
+      return;
+    }
+    const resolvedName = eventName || "message";
+    const resolvedData = dataLines.join("\n");
+    eventName = "";
+    dataLines = [];
+    eventBytes = 0;
+    await onEvent(resolvedName, resolvedData);
+  };
+
+  const processLine = async (rawLine) => {
+    let line = rawLine;
+    if (!sawBom) {
+      sawBom = true;
+      if (line.startsWith("\ufeff")) {
+        line = line.slice(1);
+      }
+    }
+    if (line === "") {
+      await dispatchEvent();
+      return;
+    }
+    if (line.startsWith(":")) {
+      return;
+    }
+    const colonIdx = line.indexOf(":");
+    let field = line;
+    let value = "";
+    if (colonIdx !== -1) {
+      field = line.slice(0, colonIdx);
+      value = line.slice(colonIdx + 1);
+      if (value.startsWith(" ")) {
+        value = value.slice(1);
+      }
+    }
+    if (field === "event") {
+      eventName = value;
+      eventBytes += utf8ByteLength(value) + 8;
+    } else if (field === "data") {
+      dataLines.push(value);
+      eventBytes += utf8ByteLength(value) + 6;
+    }
+    if (eventBytes > maxEventBytes) {
+      throw new Error("SSE event exceeds maximum allowed buffer size.");
+    }
+  };
+
+  const consumeText = async (text, flush = false) => {
+    let chunk = text;
+    if (pendingCr) {
+      pendingCr = false;
+      if (chunk.startsWith("\n")) {
+        chunk = chunk.slice(1);
+      }
+      await processLine(lineBuffer);
+      lineBuffer = "";
+    }
+
+    let start = 0;
+    for (let i = 0; i < chunk.length; i += 1) {
+      const ch = chunk[i];
+      if (ch === "\r") {
+        lineBuffer += chunk.slice(start, i);
+        if (utf8ByteLength(lineBuffer) > maxEventBytes) {
+          throw new Error("SSE line exceeds maximum allowed buffer size.");
+        }
+        if (i + 1 < chunk.length) {
+          if (chunk[i + 1] === "\n") {
+            i += 1;
+          }
+          await processLine(lineBuffer);
+          lineBuffer = "";
+        } else {
+          pendingCr = true;
+        }
+        start = i + 1;
+      } else if (ch === "\n") {
+        lineBuffer += chunk.slice(start, i);
+        if (utf8ByteLength(lineBuffer) > maxEventBytes) {
+          throw new Error("SSE line exceeds maximum allowed buffer size.");
+        }
+        await processLine(lineBuffer);
+        lineBuffer = "";
+        start = i + 1;
+      }
+    }
+
+    if (start < chunk.length) {
+      lineBuffer += chunk.slice(start);
+      if (utf8ByteLength(lineBuffer) > maxEventBytes) {
+        throw new Error("SSE line exceeds maximum allowed buffer size.");
+      }
+    }
+
+    if (flush) {
+      if (pendingCr) {
+        pendingCr = false;
+        await processLine(lineBuffer);
+        lineBuffer = "";
+      } else if (lineBuffer.length > 0) {
+        await processLine(lineBuffer);
+        lineBuffer = "";
+      }
+      await dispatchEvent();
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        let tail = "";
+        try {
+          tail = decoder.decode();
+        } catch {
+          throw new Error("Stream ended with invalid UTF-8 byte sequence.");
+        }
+        await consumeText(tail, true);
+        break;
+      }
+      let decoded = "";
+      try {
+        decoded = decoder.decode(value, { stream: true });
+      } catch {
+        throw new Error("Stream contained an invalid UTF-8 byte sequence.");
+      }
+      await consumeText(decoded, false);
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore already-closed or aborted stream reader cancellation.
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already-released reader locks.
+    }
+  }
+}
+
+/**
+ * Append inline Markdown (`code`, **bold**, *italic*, and valid [L*]/[W*] chips)
+ * strictly using text nodes and DOM elements (never innerHTML).
+ */
+function appendInlineNodes(parent, text, citationSet, doc, onCitationClick) {
+  let index = 0;
+  const len = text.length;
+
+  const appendPlain = (slice) => {
+    if (slice) {
+      parent.appendChild(doc.createTextNode(slice));
+    }
+  };
+
+  while (index < len) {
+    if (text[index] === "`") {
+      const close = text.indexOf("`", index + 1);
+      if (close !== -1) {
+        const codeEl = doc.createElement("code");
+        codeEl.textContent = text.slice(index + 1, close);
+        parent.appendChild(codeEl);
+        index = close + 1;
+        continue;
+      }
+    }
+
+    if (text.startsWith("**", index)) {
+      const close = text.indexOf("**", index + 2);
+      if (close !== -1 && close > index + 2) {
+        const strong = doc.createElement("strong");
+        appendInlineNodes(
+          strong,
+          text.slice(index + 2, close),
+          citationSet,
+          doc,
+          onCitationClick
+        );
+        parent.appendChild(strong);
+        index = close + 2;
+        continue;
+      }
+    }
+
+    if (text[index] === "*" && text[index + 1] !== "*") {
+      const close = text.indexOf("*", index + 1);
+      if (close !== -1 && close > index + 1) {
+        const em = doc.createElement("em");
+        appendInlineNodes(
+          em,
+          text.slice(index + 1, close),
+          citationSet,
+          doc,
+          onCitationClick
+        );
+        parent.appendChild(em);
+        index = close + 1;
+        continue;
+      }
+    }
+
+    if (text[index] === "[") {
+      const close = text.indexOf("]", index + 1);
+      if (close !== -1) {
+        const candidateId = text.slice(index + 1, close);
+        // Arbitrary Markdown links `[label](url)` are NOT converted into links;
+        // only exact current citation IDs `[L*]`/`[W*]` become in-page jump chips.
+        if (citationSet.has(candidateId) && text[close + 1] !== "(") {
+          const chip = doc.createElement("a");
+          chip.className = "cite-chip";
+          chip.setAttribute("href", `#cite-${candidateId}`);
+          chip.textContent = `[${candidateId}]`;
+          if (typeof onCitationClick === "function") {
+            chip.addEventListener("click", (evt) => {
+              evt.preventDefault();
+              onCitationClick(candidateId);
+            });
+          }
+          parent.appendChild(chip);
+          index = close + 1;
+          continue;
+        }
+      }
+    }
+
+    let next = len;
+    for (const marker of ["`", "**", "*", "["]) {
+      const pos = text.indexOf(marker, index + 1);
+      if (pos !== -1 && pos < next) {
+        next = pos;
+      }
+    }
+    appendPlain(text.slice(index, next));
+    index = next;
+  }
+}
+
+/**
+ * Render untrusted answer_text safely as minimal Markdown DOM nodes.
+ */
+export function renderMarkdownInto(
+  container,
+  answerText,
+  citations = [],
+  doc = document,
+  onCitationClick = null
+) {
+  container.textContent = "";
+  const citationSet = new Set(
+    (Array.isArray(citations) ? citations : [])
+      .map((item) => item?.citation_id)
+      .filter((id) => typeof id === "string")
+  );
+  const lines = String(answerText ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n");
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0];
+      const fenceLen = fenceMatch[1].length;
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length) {
+        const closeLine = lines[i].trim();
+        if (
+          closeLine.startsWith(fenceChar.repeat(fenceLen)) &&
+          closeLine.replaceAll(fenceChar, "").length === 0
+        ) {
+          i += 1;
+          break;
+        }
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      const pre = doc.createElement("pre");
+      const code = doc.createElement("code");
+      code.textContent = codeLines.join("\n");
+      pre.appendChild(code);
+      container.appendChild(pre);
+      continue;
+    }
+
+    const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*$/.exec(line);
+    if (headingMatch) {
+      const level = Math.min(Math.max(headingMatch[1].length + 1, 2), 6);
+      const heading = doc.createElement(`h${level}`);
+      appendInlineNodes(
+        heading,
+        headingMatch[2],
+        citationSet,
+        doc,
+        onCitationClick
+      );
+      container.appendChild(heading);
+      i += 1;
+      continue;
+    }
+
+    if (/^ {0,3}[-*+]\s+/.test(line)) {
+      const ul = doc.createElement("ul");
+      while (i < lines.length && /^ {0,3}[-*+]\s+/.test(lines[i])) {
+        const li = doc.createElement("li");
+        const itemText = lines[i].replace(/^ {0,3}[-*+]\s+/, "");
+        appendInlineNodes(li, itemText, citationSet, doc, onCitationClick);
+        ul.appendChild(li);
+        i += 1;
+      }
+      container.appendChild(ul);
+      continue;
+    }
+
+    if (/^ {0,3}\d+[.)]\s+/.test(line)) {
+      const ol = doc.createElement("ol");
+      while (i < lines.length && /^ {0,3}\d+[.)]\s+/.test(lines[i])) {
+        const li = doc.createElement("li");
+        const itemText = lines[i].replace(/^ {0,3}\d+[.)]\s+/, "");
+        appendInlineNodes(li, itemText, citationSet, doc, onCitationClick);
+        ol.appendChild(li);
+        i += 1;
+      }
+      container.appendChild(ol);
+      continue;
+    }
+
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^ {0,3}(`{3,}|~{3,})/.test(lines[i]) &&
+      !/^ {0,3}#{1,6}\s+/.test(lines[i]) &&
+      !/^ {0,3}[-*+]\s+/.test(lines[i]) &&
+      !/^ {0,3}\d+[.)]\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    const p = doc.createElement("p");
+    appendInlineNodes(p, paraLines.join(" "), citationSet, doc, onCitationClick);
+    container.appendChild(p);
+  }
+}
+
+export function formatSourceAnchorParts(anchor) {
+  if (!isPlainObject(anchor)) {
+    return [];
+  }
+  const parts = [];
+  if (Number.isInteger(anchor.page_number) && anchor.page_number >= 1) {
+    parts.push(`Page ${anchor.page_number}`);
+  }
+  if (typeof anchor.heading === "string" && anchor.heading.trim()) {
+    parts.push(`Heading: ${anchor.heading}`);
+  }
+  if (typeof anchor.sheet_name === "string" && anchor.sheet_name.trim()) {
+    parts.push(`Sheet: ${anchor.sheet_name}`);
+  }
+  if (typeof anchor.cell_range === "string" && anchor.cell_range.trim()) {
+    parts.push(`Range: ${anchor.cell_range}`);
+  }
+  return parts;
+}
+
+/**
+ * Render Local and Web citation lists safely using DOM nodes & textContent.
+ */
+export function renderCitationsInto(localListEl, webListEl, citations = [], doc = document) {
+  localListEl.textContent = "";
+  webListEl.textContent = "";
+
+  const localItems = [];
+  const webItems = [];
+  for (const item of Array.isArray(citations) ? citations : []) {
+    if (item?.source_kind === "LOCAL") {
+      localItems.push(item);
+    } else if (item?.source_kind === "WEB") {
+      webItems.push(item);
+    }
+  }
+
+  if (localItems.length === 0) {
+    const empty = doc.createElement("li");
+    empty.className = "muted-meta";
+    empty.textContent = "No local citations in this response.";
+    localListEl.appendChild(empty);
+  } else {
+    for (const item of localItems) {
+      const li = doc.createElement("li");
+      li.className = "citation-item";
+      li.id = `cite-${item.citation_id}`;
+
+      const title = doc.createElement("div");
+      title.className = "citation-title";
+      title.textContent = `[${item.citation_id}] ${item.file_name}`;
+      li.appendChild(title);
+
+      const pathLine = doc.createElement("div");
+      pathLine.className = "citation-meta";
+      pathLine.textContent = `Path: ${item.relative_source_path} | Type: ${item.evidence_type}`;
+      li.appendChild(pathLine);
+
+      const anchorParts = formatSourceAnchorParts(item.source_anchor);
+      if (anchorParts.length > 0) {
+        const anchorLine = doc.createElement("div");
+        anchorLine.className = "citation-meta";
+        anchorLine.textContent = anchorParts.join(" | ");
+        li.appendChild(anchorLine);
+      }
+
+      localListEl.appendChild(li);
+    }
+  }
+
+  if (webItems.length === 0) {
+    const empty = doc.createElement("li");
+    empty.className = "muted-meta";
+    empty.textContent = "No Web citations in this response.";
+    webListEl.appendChild(empty);
+  } else {
+    for (const item of webItems) {
+      const li = doc.createElement("li");
+      li.className = "citation-item";
+      li.id = `cite-${item.citation_id}`;
+
+      const title = doc.createElement("div");
+      title.className = "citation-title";
+      title.textContent = `[${item.citation_id}] ${item.title}`;
+      li.appendChild(title);
+
+      const meta = doc.createElement("div");
+      meta.className = "citation-meta";
+      const safeUrl = validateWebUrl(item.url);
+      if (safeUrl) {
+        const domainSpan = doc.createElement("span");
+        domainSpan.textContent = `${item.domain} — `;
+        meta.appendChild(domainSpan);
+        const link = doc.createElement("a");
+        link.setAttribute("href", safeUrl);
+        link.setAttribute("target", "_blank");
+        link.setAttribute("rel", "noopener noreferrer");
+        link.textContent = safeUrl;
+        meta.appendChild(link);
+      } else {
+        meta.textContent = `${item.domain} — [unsafe URL blocked]`;
+      }
+      li.appendChild(meta);
+      webListEl.appendChild(li);
+    }
+  }
+}
+
+export function classifyRuntimeState(statusPayload) {
+  if (!statusPayload) {
+    return {
+      key: "disconnected",
+      label: "Disconnected",
+      cssClass: "status-disconnected",
+      canQuery: false,
+      detail: "Disconnected from local AtlasRAG server. Polling for reconnection...",
+    };
+  }
+  const mode = ALLOWED_RUNTIME_MODES.has(statusPayload.mode)
+    ? statusPayload.mode
+    : "UNKNOWN";
+  const ready = statusPayload.ready === true;
+  if (mode === "SHUTTING_DOWN") {
+    return {
+      key: "shutting_down",
+      label: "Shutting down",
+      cssClass: "status-shutting-down",
+      canQuery: false,
+      detail: "Server is shutting down. Restart 'atlasrag serve' before querying.",
+    };
+  }
+  if (mode === "BLOCKED") {
+    return {
+      key: "blocked",
+      label: "Blocked",
+      cssClass: "status-blocked",
+      canQuery: false,
+      detail:
+        "Runtime is BLOCKED due to unsafe knowledge state. Use CLI 'atlasrag recover'.",
+    };
+  }
+  if (mode === "DRAINING" || mode === "MAINTENANCE") {
+    return {
+      key: "maintenance",
+      label: "Maintenance",
+      cssClass: "status-maintenance",
+      canQuery: false,
+      detail: `Runtime mode is ${mode} via CLI maintenance; queries resume when SERVING.`,
+    };
+  }
+  if (mode === "SERVING" && ready) {
+    return {
+      key: "ready",
+      label: "Ready",
+      cssClass: "status-ready",
+      canQuery: true,
+      detail: `SERVING | query_cache=${statusPayload.query_cache} | active_queries=${statusPayload.active_queries} | knowledge_verified=${statusPayload.knowledge_verified}`,
+    };
+  }
+  if (mode === "SERVING" && !ready) {
+    return {
+      key: "blocked",
+      label: "Not Ready",
+      cssClass: "status-blocked",
+      canQuery: false,
+      detail: `Runtime mode is SERVING but ready=false (knowledge_verified=${statusPayload.knowledge_verified}).`,
+    };
+  }
+  return {
+    key: "unknown",
+    label: mode,
+    cssClass: "status-unknown",
+    canQuery: false,
+    detail: `Runtime mode is ${mode}.`,
+  };
+}
+
+/**
+ * Page-local controller coordinating serialized sessions, invocation ownership,
+ * AbortController cancellation, SSE updates, and bounded health polling.
+ */
+export function createDemoController(deps = {}) {
+  const fetchImpl = deps.fetchImpl ?? ((...args) => fetch(...args));
+  const doc = deps.document ?? document;
+  const nowFn = deps.nowFn ?? (() => Date.now());
+  const pollIntervalMs = deps.pollIntervalMs ?? STATUS_POLL_INTERVAL_MS;
+  const refreshCooldownMs = deps.refreshCooldownMs ?? MANUAL_REFRESH_COOLDOWN_MS;
+  const elements = deps.elements ?? {};
+
+  // Strictly page-local memory (never sessionStorage/localStorage/cookies).
+  let sessionId = null;
+  let sessionEpoch = 0;
+  let sessionSerialChain = Promise.resolve();
+
+  let invocationSeq = 0;
+  let activeInvocationSeq = 0;
+  let activeAbortController = null;
+  let queryInFlight = false;
+  let runtimeState = classifyRuntimeState(null);
+  let lastManualRefreshMs = -Infinity;
+  let pollTimer = null;
+  let pollInFlight = false;
+  let disposed = false;
+  let recentTurns = [];
+  let currentQueryState = "Idle";
+
+  const syncButtons = () => {
+    if (!elements.submitBtn || !elements.cancelBtn) {
+      return;
+    }
+    const queryText = elements.queryInput ? elements.queryInput.value : "";
+    const hasQuery = typeof queryText === "string" && queryText.trim().length > 0;
+    elements.submitBtn.disabled =
+      queryInFlight || !runtimeState.canQuery || !hasQuery;
+    elements.cancelBtn.disabled = !queryInFlight;
+    if (elements.newSessionBtn) {
+      elements.newSessionBtn.disabled = runtimeState.key === "shutting_down";
+    }
+    if (elements.formHint) {
+      if (!runtimeState.canQuery) {
+        elements.formHint.textContent = runtimeState.detail;
+      } else if (!sessionId) {
+        elements.formHint.textContent =
+          "A server-issued session will be created automatically on submit.";
+      } else {
+        elements.formHint.textContent = "";
+      }
+    }
+  };
+
+  const renderSessionDisplay = () => {
+    if (elements.sessionIdDisplay) {
+      elements.sessionIdDisplay.textContent = sessionId ?? "none";
+    }
+  };
+
+  const setQueryStateBadge = (label, cssClass) => {
+    currentQueryState = label;
+    if (elements.queryStateBadge) {
+      elements.queryStateBadge.textContent = label;
+      elements.queryStateBadge.className = `status-pill ${cssClass}`;
+    }
+  };
+
+  const showBanner = (text, kind = "info") => {
+    if (!elements.invocationBanner) {
+      return;
+    }
+    if (!text) {
+      elements.invocationBanner.hidden = true;
+      elements.invocationBanner.textContent = "";
+      elements.invocationBanner.className = "banner";
+      return;
+    }
+    elements.invocationBanner.hidden = false;
+    elements.invocationBanner.textContent = text;
+    elements.invocationBanner.className = `banner banner-${kind}`;
+  };
+
+  const setCacheNote = (cacheStatus) => {
+    if (!elements.cacheNote) {
+      return;
+    }
+    if (cacheStatus === "HIT") {
+      elements.cacheNote.hidden = false;
+      elements.cacheNote.textContent =
+        "Cache HIT: validated FinalResponse served from Redis Query Cache (retrieval and generation stages skipped).";
+    } else if (cacheStatus === "MISS") {
+      elements.cacheNote.hidden = false;
+      elements.cacheNote.textContent =
+        "Lookup MISS: executed RAG pipeline (Redis stores only eligible local-only answers; Web-invoked/degraded results stay uncached).";
+    } else if (cacheStatus === "BYPASSED") {
+      elements.cacheNote.hidden = false;
+      elements.cacheNote.textContent =
+        "Cache BYPASSED: Query Cache skipped (time-sensitive query, Redis unavailable, or freshness barrier active).";
+    } else {
+      elements.cacheNote.hidden = true;
+      elements.cacheNote.textContent = "";
+    }
+  };
+
+  const appendProgressItem = (text) => {
+    if (!elements.progressList) {
+      return;
+    }
+    if (elements.progressList.children.length >= MAX_PROGRESS_ITEMS) {
+      elements.progressList.removeChild(elements.progressList.firstElementChild);
+    }
+    const li = doc.createElement("li");
+    li.textContent = text;
+    elements.progressList.appendChild(li);
+  };
+
+  const recordTurn = (entry) => {
+    recentTurns = [entry, ...recentTurns].slice(0, MAX_RECENT_TURNS);
+    if (!elements.recentTurnsBody) {
+      return;
+    }
+    elements.recentTurnsBody.textContent = "";
+    for (const turn of recentTurns) {
+      const tr = doc.createElement("tr");
+      for (const cellText of [
+        turn.state,
+        turn.sessionId,
+        turn.cacheStatus ?? "—",
+        turn.elapsedMs !== null && turn.elapsedMs !== undefined
+          ? `${turn.elapsedMs.toFixed(1)} ms`
+          : "—",
+        turn.traceId ?? "—",
+        turn.queryPreview,
+      ]) {
+        const td = doc.createElement("td");
+        td.textContent = cellText;
+        tr.appendChild(td);
+      }
+      elements.recentTurnsBody.appendChild(tr);
+    }
+  };
+
+  const renderDependencies = (depsMap) => {
+    if (!elements.dependenciesRow) {
+      return;
+    }
+    elements.dependenciesRow.textContent = "";
+    if (!depsMap || typeof depsMap !== "object") {
+      return;
+    }
+    for (const [name, health] of Object.entries(depsMap)) {
+      const span = doc.createElement("span");
+      const cls =
+        health === "HEALTHY"
+          ? "dep-healthy"
+          : health === "DEGRADED"
+            ? "dep-degraded"
+            : health === "UNAVAILABLE"
+              ? "dep-unavailable"
+              : "dep-unknown";
+      span.className = `dep-pill ${cls}`;
+      span.textContent = `${name}: ${health}`;
+      elements.dependenciesRow.appendChild(span);
+    }
+  };
+
+  const applyRuntimeStatus = (statusPayload) => {
+    runtimeState = classifyRuntimeState(statusPayload);
+    if (elements.runtimeBadge) {
+      elements.runtimeBadge.textContent = runtimeState.label;
+      elements.runtimeBadge.className = `status-pill ${runtimeState.cssClass}`;
+    }
+    if (elements.runtimeDetail) {
+      elements.runtimeDetail.textContent = runtimeState.detail;
+    }
+    renderDependencies(statusPayload?.dependencies ?? null);
+    syncButtons();
+  };
+
+  const resetInvocationView = () => {
+    setQueryStateBadge("Idle", "status-idle");
+    if (elements.traceIdDisplay) elements.traceIdDisplay.textContent = "—";
+    if (elements.cacheStatusDisplay) elements.cacheStatusDisplay.textContent = "—";
+    if (elements.elapsedMsDisplay) elements.elapsedMsDisplay.textContent = "—";
+    setCacheNote(null);
+    showBanner("");
+    if (elements.progressList) elements.progressList.textContent = "";
+    if (elements.answerBody) {
+      elements.answerBody.className = "answer-body empty-state";
+      elements.answerBody.textContent = "Submit a question to view the reviewed answer.";
+    }
+    if (elements.localCitationsList && elements.webCitationsList) {
+      renderCitationsInto(
+        elements.localCitationsList,
+        elements.webCitationsList,
+        [],
+        doc
+      );
+    }
+  };
+
+  const runSerializedSessionOp = (fn) => {
+    const next = sessionSerialChain.then(fn, fn);
+    sessionSerialChain = next.catch(() => {});
+    return next;
+  };
+
+  const createServerSessionUnlocked = async () => {
+    const res = await fetchImpl("./api/v1/sessions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-AtlasRAG-Client": "web",
+      },
+      body: JSON.stringify({ client_kind: "web" }),
+    });
+    if (!res.ok) {
+      let apiErr = null;
+      try {
+        apiErr = parseApiErrorPayload(await res.json());
+      } catch {
+        apiErr = null;
+      }
+      throw new Error(
+        apiErr ? `${apiErr.error_code}: ${apiErr.message}` : `HTTP ${res.status}`
+      );
+    }
+    const created = await res.json();
+    if (
+      !isPlainObject(created) ||
+      typeof created.session_id !== "string" ||
+      !created.session_id.startsWith("web_")
+    ) {
+      throw new Error("Server returned an invalid session payload.");
+    }
+    sessionId = created.session_id;
+    sessionEpoch += 1;
+    renderSessionDisplay();
+    syncButtons();
+    return sessionId;
+  };
+
+  const ensureSession = () =>
+    runSerializedSessionOp(async () => {
+      if (sessionId) {
+        return sessionId;
+      }
+      return createServerSessionUnlocked();
+    });
+
+  const invalidateSessionIfMatches = (staleId, expectedEpoch) =>
+    runSerializedSessionOp(async () => {
+      if (sessionEpoch === expectedEpoch && sessionId === staleId) {
+        sessionId = null;
+        sessionEpoch += 1;
+        renderSessionDisplay();
+        syncButtons();
+      }
+    });
+
+  const newSession = () =>
+    runSerializedSessionOp(async () => {
+      // 1 & 2. Cancel active invocation and invalidate its UI ownership first.
+      invocationSeq += 1;
+      activeInvocationSeq = 0;
+      queryInFlight = false;
+      if (activeAbortController) {
+        const controller = activeAbortController;
+        activeAbortController = null;
+        controller.abort();
+      }
+      const oldId = sessionId;
+      sessionId = null;
+      sessionEpoch += 1;
+      renderSessionDisplay();
+      resetInvocationView();
+      syncButtons();
+
+      // 3. Best-effort close old server session without touching Redis.
+      if (oldId) {
+        try {
+          await fetchImpl(
+            `./api/v1/sessions/${encodeURIComponent(oldId)}`,
+            {
+              method: "DELETE",
+              headers: { "X-AtlasRAG-Client": "web" },
+            }
+          );
+        } catch {
+          // Best-effort close; server TTL remains authoritative.
+        }
+      }
+
+      // 4 & 5. Obtain a fresh server-issued web_* session.
+      try {
+        await createServerSessionUnlocked();
+      } catch (err) {
+        showBanner(
+          `Unable to establish a new session: ${err?.message ?? "unknown error"}`,
+          "error"
+        );
+      }
+    });
+
+  const refreshStatus = async ({ manual = false } = {}) => {
+    if (disposed || pollInFlight) {
+      return null;
+    }
+    if (manual) {
+      const elapsed = nowFn() - lastManualRefreshMs;
+      if (elapsed < refreshCooldownMs) {
+        return null;
+      }
+      lastManualRefreshMs = nowFn();
+    }
+    pollInFlight = true;
+    try {
+      const path = manual ? "./api/v1/status?refresh=true" : "./api/v1/status";
+      const signal =
+        typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(STATUS_FETCH_TIMEOUT_MS)
+          : undefined;
+      const res = await fetchImpl(path, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal,
+      });
+      if (res.status === 503) {
+        try {
+          const err = parseApiErrorPayload(await res.json());
+          if (err?.error_code === "RUNTIME_SHUTTING_DOWN") {
+            applyRuntimeStatus({ mode: "SHUTTING_DOWN", ready: false });
+            return null;
+          }
+        } catch {
+          // Fall through to live probe if needed.
+        }
+      }
+      if (!res.ok) {
+        applyRuntimeStatus(null);
+        return null;
+      }
+      const payload = await res.json();
+      applyRuntimeStatus(payload);
+      return payload;
+    } catch {
+      applyRuntimeStatus(null);
+      return null;
+    } finally {
+      pollInFlight = false;
+    }
+  };
+
+  const scheduleNextPoll = () => {
+    if (disposed) {
+      return;
+    }
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (doc.visibilityState === "hidden") {
+      return;
+    }
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      if (!disposed && doc.visibilityState !== "hidden") {
+        await refreshStatus({ manual: false });
+      }
+      scheduleNextPoll();
+    }, pollIntervalMs);
+  };
+
+  const cancelActiveQuery = () => {
+    if (!queryInFlight) {
+      return;
+    }
+    const cancellingSeq = activeInvocationSeq;
+    // Advance ownership immediately so any delayed completion/error from the
+    // aborted invocation is ignored cleanly.
+    invocationSeq += 1;
+    activeInvocationSeq = 0;
+    queryInFlight = false;
+    const controller = activeAbortController;
+    activeAbortController = null;
+    if (controller) {
+      controller.abort();
+    }
+    setQueryStateBadge("Cancelled", "status-cancelled");
+    showBanner(
+      "Cancelled in browser (invocation #" +
+        cancellingSeq +
+        "). Server disconnect supervision is cancelling and settling protected runtime resources; GPU and database work are not confirmed settled at abort time.",
+      "warn"
+    );
+    appendProgressItem("CANCELLED: browser AbortController aborted request stream");
+    recordTurn({
+      state: "Cancelled",
+      sessionId: sessionId ?? "none",
+      cacheStatus: null,
+      elapsedMs: null,
+      traceId: elements.traceIdDisplay?.textContent || "—",
+      queryPreview: (elements.queryInput?.value ?? "").slice(0, 48),
+    });
+    syncButtons();
+  };
+
+  const submitQuery = async () => {
+    if (queryInFlight) {
+      return;
+    }
+    const rawQuery = elements.queryInput ? elements.queryInput.value : "";
+    const rawFilters = {
+      file_name: elements.filterFileName?.value ?? "",
+      source_type: elements.filterSourceType?.value ?? "",
+      sheet_name: elements.filterSheetName?.value ?? "",
+    };
+
+    if (!rawQuery.trim()) {
+      setQueryStateBadge("Failed", "status-failed");
+      showBanner("Please enter a non-empty question before submitting.", "error");
+      return;
+    }
+
+    const mySeq = ++invocationSeq;
+    activeInvocationSeq = mySeq;
+    queryInFlight = true;
+    const controller = new AbortController();
+    activeAbortController = controller;
+
+    resetInvocationView();
+    setQueryStateBadge("Query in progress", "status-progress");
+    showBanner("Admitting query to local AtlasRAG server...", "info");
+    syncButtons();
+
+    const isOwner = (expectedEpoch) =>
+      !disposed && mySeq === invocationSeq && sessionEpoch === expectedEpoch;
+
+    let activeSessionId = null;
+    let activeEpoch = null;
+    let validator = null;
+    let streamSucceeded = false;
+
+    try {
+      activeSessionId = await ensureSession();
+      activeEpoch = sessionEpoch;
+      if (mySeq !== invocationSeq || activeEpoch !== sessionEpoch) {
+        return;
+      }
+
+      const { body } = buildQueryPayload(activeSessionId, rawQuery, rawFilters);
+      validator = createInvocationStreamValidator(activeSessionId);
+
+      const response = await fetchImpl("./api/v1/query/stream", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          "X-AtlasRAG-Client": "web",
+        },
+        body,
+        signal: controller.signal,
+      });
+
+      if (!isOwner(activeEpoch)) {
+        return;
+      }
+
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      if (!response.ok || !contentType.startsWith("text/event-stream")) {
+        let errorPayload = null;
+        try {
+          errorPayload = parseApiErrorPayload(await response.json());
+        } catch {
+          errorPayload = null;
+        }
+        if (!isOwner(activeEpoch)) {
+          return;
+        }
+        const code = errorPayload?.error_code ?? `HTTP_${response.status}`;
+        const msg =
+          errorPayload?.message ??
+          `Server rejected request with HTTP ${response.status}.`;
+        if (response.status === 404 && code === "SESSION_NOT_FOUND") {
+          await invalidateSessionIfMatches(activeSessionId, activeEpoch);
+          if (mySeq !== invocationSeq) {
+            return;
+          }
+          setQueryStateBadge("Failed", "status-failed");
+          showBanner(
+            `SESSION_NOT_FOUND: ${msg} A new session will be issued on your next submit (not auto-replayed).`,
+            "error"
+          );
+          return;
+        }
+        if (errorPayload?.trace_id && elements.traceIdDisplay) {
+          elements.traceIdDisplay.textContent = errorPayload.trace_id;
+        }
+        setQueryStateBadge("Failed", "status-failed");
+        showBanner(`${code}: ${msg}`, "error");
+        recordTurn({
+          state: "Failed",
+          sessionId: activeSessionId,
+          cacheStatus: null,
+          elapsedMs: null,
+          traceId: errorPayload?.trace_id ?? "—",
+          queryPreview: rawQuery.slice(0, 48),
+        });
+        return;
+      }
+
+      await parseSseStream(response.body, async (eventName, dataText) => {
+        if (!isOwner(activeEpoch)) {
+          return;
+        }
+        const checked = validator.acceptEvent(eventName, dataText);
+        if (checked.kind === "accepted") {
+          if (elements.traceIdDisplay) {
+            elements.traceIdDisplay.textContent = checked.payload.trace_id;
+          }
+          showBanner("Query admitted by runtime; awaiting pipeline events...", "info");
+          appendProgressItem(
+            `ACCEPTED: trace=${checked.payload.trace_id} session=${checked.payload.session_id}`
+          );
+        } else if (checked.kind === "progress") {
+          const ev = checked.payload;
+          appendProgressItem(
+            `${ev.stage}: ${ev.status} (attempt ${ev.attempt}${ev.degraded ? ", degraded" : ""})`
+          );
+        } else if (checked.kind === "final") {
+          const fin = checked.payload;
+          streamSucceeded = true;
+          setQueryStateBadge("Completed", "status-completed");
+          showBanner("");
+          if (elements.traceIdDisplay) {
+            elements.traceIdDisplay.textContent = fin.trace_id;
+          }
+          if (elements.cacheStatusDisplay) {
+            elements.cacheStatusDisplay.textContent = fin.cache_status;
+          }
+          if (elements.elapsedMsDisplay) {
+            elements.elapsedMsDisplay.textContent = `${fin.elapsed_ms.toFixed(1)} ms`;
+          }
+          setCacheNote(fin.cache_status);
+          appendProgressItem(
+            `FINAL: cache_status=${fin.cache_status} elapsed=${fin.elapsed_ms.toFixed(1)} ms`
+          );
+          if (elements.answerBody) {
+            elements.answerBody.className = "answer-body";
+            renderMarkdownInto(
+              elements.answerBody,
+              fin.response.answer_text,
+              fin.response.citations,
+              doc,
+              (citationId) => {
+                const target = doc.getElementById(`cite-${citationId}`);
+                if (target) {
+                  for (const el of doc.querySelectorAll(".citation-item.highlighted")) {
+                    el.classList.remove("highlighted");
+                  }
+                  target.classList.add("highlighted");
+                  target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                }
+              }
+            );
+          }
+          if (elements.localCitationsList && elements.webCitationsList) {
+            renderCitationsInto(
+              elements.localCitationsList,
+              elements.webCitationsList,
+              fin.response.citations,
+              doc
+            );
+          }
+          recordTurn({
+            state: "Completed",
+            sessionId: fin.session_id,
+            cacheStatus: fin.cache_status,
+            elapsedMs: fin.elapsed_ms,
+            traceId: fin.trace_id,
+            queryPreview: rawQuery.slice(0, 48),
+          });
+        } else if (checked.kind === "error") {
+          const errEv = checked.payload;
+          streamSucceeded = true;
+          if (errEv.trace_id && elements.traceIdDisplay) {
+            elements.traceIdDisplay.textContent = errEv.trace_id;
+          }
+          setQueryStateBadge("Failed", "status-failed");
+          showBanner(`${errEv.error_code}: ${errEv.message}`, "error");
+          appendProgressItem(`ERROR: ${errEv.error_code}`);
+          recordTurn({
+            state: "Failed",
+            sessionId: activeSessionId,
+            cacheStatus: null,
+            elapsedMs: null,
+            traceId: errEv.trace_id ?? "—",
+            queryPreview: rawQuery.slice(0, 48),
+          });
+        }
+      });
+
+      if (!isOwner(activeEpoch)) {
+        return;
+      }
+      if (!streamSucceeded && !validator.hasTerminal) {
+        setQueryStateBadge("Failed", "status-failed");
+        showBanner(
+          "STREAM_INTERRUPTED: Stream closed before a terminal final or error event was received.",
+          "error"
+        );
+        appendProgressItem("INTERRUPTED: stream ended without terminal event");
+        recordTurn({
+          state: "Failed",
+          sessionId: activeSessionId,
+          cacheStatus: null,
+          elapsedMs: null,
+          traceId: validator.traceId ?? "—",
+          queryPreview: rawQuery.slice(0, 48),
+        });
+      }
+    } catch (error) {
+      if (
+        error?.name === "AbortError" ||
+        !isOwner(activeEpoch ?? sessionEpoch)
+      ) {
+        return;
+      }
+      setQueryStateBadge("Failed", "status-failed");
+      showBanner(
+        error?.message || "Query failed due to a network or parsing error.",
+        "error"
+      );
+      recordTurn({
+        state: "Failed",
+        sessionId: activeSessionId ?? "none",
+        cacheStatus: null,
+        elapsedMs: null,
+        traceId: validator?.traceId ?? "—",
+        queryPreview: rawQuery.slice(0, 48),
+      });
+    } finally {
+      if (mySeq === activeInvocationSeq) {
+        activeInvocationSeq = 0;
+        queryInFlight = false;
+        activeAbortController = null;
+        syncButtons();
+        void refreshStatus({ manual: false });
+      }
+    }
+  };
+
+  const updateCharCount = () => {
+    if (!elements.queryInput || !elements.charCount) {
+      return;
+    }
+    const value = elements.queryInput.value;
+    elements.charCount.textContent = `${value.length} chars / ${utf8ByteLength(value)} bytes`;
+    syncButtons();
+  };
+
+  const init = async () => {
+    resetInvocationView();
+    renderSessionDisplay();
+    updateCharCount();
+
+    if (elements.queryForm) {
+      elements.queryForm.addEventListener("submit", (evt) => {
+        evt.preventDefault();
+        void submitQuery();
+      });
+    }
+    if (elements.queryInput) {
+      elements.queryInput.addEventListener("input", updateCharCount);
+      elements.queryInput.addEventListener("keydown", (evt) => {
+        if ((evt.ctrlKey || evt.metaKey) && evt.key === "Enter") {
+          evt.preventDefault();
+          void submitQuery();
+        }
+      });
+    }
+    if (elements.cancelBtn) {
+      elements.cancelBtn.addEventListener("click", cancelActiveQuery);
+    }
+    if (elements.newSessionBtn) {
+      elements.newSessionBtn.addEventListener("click", () => {
+        void newSession();
+      });
+    }
+    if (elements.refreshStatusBtn) {
+      elements.refreshStatusBtn.addEventListener("click", () => {
+        void refreshStatus({ manual: true });
+      });
+    }
+    if (elements.clearFiltersBtn) {
+      elements.clearFiltersBtn.addEventListener("click", () => {
+        if (elements.filterFileName) elements.filterFileName.value = "";
+        if (elements.filterSourceType) elements.filterSourceType.value = "";
+        if (elements.filterSheetName) elements.filterSheetName.value = "";
+      });
+    }
+    if (typeof doc.addEventListener === "function") {
+      doc.addEventListener("visibilitychange", () => {
+        if (doc.visibilityState === "hidden") {
+          if (pollTimer !== null) {
+            clearTimeout(pollTimer);
+            pollTimer = null;
+          }
+        } else {
+          void refreshStatus({ manual: false });
+          scheduleNextPoll();
+        }
+      });
+    }
+
+    await refreshStatus({ manual: false });
+    if (runtimeState.key !== "disconnected" && runtimeState.key !== "shutting_down") {
+      try {
+        await ensureSession();
+      } catch {
+        // Session will be acquired on explicit New Session or next Submit.
+      }
+    }
+    scheduleNextPoll();
+  };
+
+  const dispose = () => {
+    disposed = true;
+    invocationSeq += 1;
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+    }
+  };
+
+  return {
+    init,
+    dispose,
+    submitQuery,
+    cancelActiveQuery,
+    newSession,
+    refreshStatus,
+    ensureSession,
+    getState: () => ({
+      sessionId,
+      sessionEpoch,
+      invocationSeq,
+      queryInFlight,
+      currentQueryState,
+      runtimeState,
+      recentTurns: [...recentTurns],
+    }),
+  };
+}
+
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  const bootstrap = () => {
+    const controller = createDemoController({
+      document,
+      elements: {
+        runtimeBadge: document.getElementById("runtime-badge"),
+        runtimeDetail: document.getElementById("runtime-detail"),
+        dependenciesRow: document.getElementById("dependencies-row"),
+        sessionIdDisplay: document.getElementById("session-id-display"),
+        newSessionBtn: document.getElementById("new-session-btn"),
+        refreshStatusBtn: document.getElementById("refresh-status-btn"),
+        queryForm: document.getElementById("query-form"),
+        queryInput: document.getElementById("query-input"),
+        charCount: document.getElementById("char-count"),
+        filterFileName: document.getElementById("filter-file-name"),
+        filterSourceType: document.getElementById("filter-source-type"),
+        filterSheetName: document.getElementById("filter-sheet-name"),
+        clearFiltersBtn: document.getElementById("clear-filters-btn"),
+        submitBtn: document.getElementById("submit-btn"),
+        cancelBtn: document.getElementById("cancel-btn"),
+        formHint: document.getElementById("form-hint"),
+        queryStateBadge: document.getElementById("query-state-badge"),
+        traceIdDisplay: document.getElementById("trace-id-display"),
+        cacheStatusDisplay: document.getElementById("cache-status-display"),
+        elapsedMsDisplay: document.getElementById("elapsed-ms-display"),
+        cacheNote: document.getElementById("cache-note"),
+        invocationBanner: document.getElementById("invocation-banner"),
+        progressList: document.getElementById("progress-list"),
+        answerBody: document.getElementById("answer-body"),
+        localCitationsList: document.getElementById("local-citations-list"),
+        webCitationsList: document.getElementById("web-citations-list"),
+        recentTurnsBody: document.getElementById("recent-turns-body"),
+      },
+    });
+    void controller.init();
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootstrap, { once: true });
+  } else {
+    bootstrap();
+  }
+}

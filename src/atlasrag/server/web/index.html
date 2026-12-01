@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AtlasRAG — Web Demo</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./static/app.css">
+  <script type="module" src="./static/app.js"></script>
+</head>
+<body>
+  <div class="page-shell">
+    <header class="app-header">
+      <div class="brand-block">
+        <h1>AtlasRAG Web Demo</h1>
+        <p class="subtitle">
+          Lightweight same-origin demonstration of the existing Part I/II RAG pipeline.
+          Each query executes independently; displayed turns are not conversational context.
+        </p>
+      </div>
+      <div class="runtime-bar" aria-live="polite">
+        <div class="runtime-summary">
+          <span id="runtime-badge" class="status-pill status-unknown">Connecting</span>
+          <span id="runtime-detail" class="runtime-detail">Checking server status...</span>
+        </div>
+        <div class="runtime-controls">
+          <span class="session-label">
+            Session: <code id="session-id-display">pending</code>
+          </span>
+          <button id="new-session-btn" type="button" class="btn btn-secondary">
+            New Session
+          </button>
+          <button id="refresh-status-btn" type="button" class="btn btn-secondary">
+            Refresh Status
+          </button>
+        </div>
+      </div>
+      <div id="dependencies-row" class="dependencies-row" aria-label="Dependency health"></div>
+    </header>
+
+    <main class="main-grid">
+      <section class="card query-card" aria-labelledby="query-heading">
+        <div class="card-header">
+          <h2 id="query-heading">Ask Knowledge Base</h2>
+          <span id="char-count" class="muted-meta">0 chars / 0 bytes</span>
+        </div>
+        <form id="query-form" novalidate>
+          <label for="query-input" class="sr-only">Question</label>
+          <textarea
+            id="query-input"
+            name="query"
+            rows="4"
+            placeholder="Ask a question about the indexed knowledge base (Ctrl+Enter or Cmd+Enter to submit)..."
+            required
+          ></textarea>
+
+          <details id="filters-panel" class="filters-panel">
+            <summary>Optional Query Filters (file_name, source_type, sheet_name)</summary>
+            <div class="filters-grid">
+              <label class="field">
+                <span>file_name</span>
+                <input id="filter-file-name" type="text" placeholder="e.g. manual.md">
+              </label>
+              <label class="field">
+                <span>source_type</span>
+                <select id="filter-source-type">
+                  <option value="">Any</option>
+                  <option value="MD">MD</option>
+                  <option value="TXT">TXT</option>
+                  <option value="PDF">PDF</option>
+                  <option value="DOCX">DOCX</option>
+                  <option value="XLSX">XLSX</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>sheet_name</span>
+                <input id="filter-sheet-name" type="text" placeholder="e.g. Summary">
+              </label>
+            </div>
+            <div class="filters-actions">
+              <button id="clear-filters-btn" type="button" class="btn btn-link">
+                Clear Filters
+              </button>
+            </div>
+          </details>
+
+          <div class="form-actions">
+            <button id="submit-btn" type="submit" class="btn btn-primary" disabled>
+              Submit Query
+            </button>
+            <button id="cancel-btn" type="button" class="btn btn-danger" disabled>
+              Cancel
+            </button>
+            <span id="form-hint" class="muted-meta"></span>
+          </div>
+        </form>
+      </section>
+
+      <section class="card progress-card" aria-labelledby="progress-heading" aria-live="polite">
+        <div class="card-header">
+          <h2 id="progress-heading">Invocation Status &amp; SSE Progress</h2>
+          <span id="query-state-badge" class="status-pill status-idle">Idle</span>
+        </div>
+        <div class="meta-strip">
+          <span>Trace: <code id="trace-id-display">—</code></span>
+          <span>Cache: <code id="cache-status-display">—</code></span>
+          <span>Elapsed: <code id="elapsed-ms-display">—</code></span>
+        </div>
+        <p id="cache-note" class="cache-note" hidden></p>
+        <div id="invocation-banner" class="banner" hidden></div>
+        <ol id="progress-list" class="progress-list"></ol>
+      </section>
+
+      <section class="card answer-card" aria-labelledby="answer-heading">
+        <div class="card-header">
+          <h2 id="answer-heading">Reviewed Answer</h2>
+        </div>
+        <div id="answer-body" class="answer-body empty-state">
+          Submit a question to view the reviewed answer.
+        </div>
+      </section>
+
+      <section class="card citations-card" aria-labelledby="citations-heading">
+        <div class="card-header">
+          <h2 id="citations-heading">Citations</h2>
+        </div>
+        <div class="citations-columns">
+          <div>
+            <h3>Local Citations</h3>
+            <ul id="local-citations-list" class="citations-list"></ul>
+          </div>
+          <div>
+            <h3>Web Citations</h3>
+            <ul id="web-citations-list" class="citations-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="card history-card" aria-labelledby="history-heading">
+        <div class="card-header">
+          <h2 id="history-heading">Recent Page Turns (In-Memory Summary Only)</h2>
+        </div>
+        <div class="table-wrap">
+          <table class="turns-table">
+            <thead>
+              <tr>
+                <th>State</th>
+                <th>Session</th>
+                <th>Cache</th>
+                <th>Elapsed</th>
+                <th>Trace</th>
+                <th>Query</th>
+              </tr>
+            </thead>
+            <tbody id="recent-turns-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

@@ -60,6 +60,9 @@ where = ["src"]
 include = ["atlasrag*"]
 namespaces = false
 
+[tool.setuptools.package-data]
+"atlasrag.server.web" = ["index.html", "app.css", "app.js"]
+
 [tool.pytest.ini_options]
 addopts = [
     "--strict-config",

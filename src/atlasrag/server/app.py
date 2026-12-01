@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from importlib.resources import files as resource_files
 from typing import Any, cast
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -59,6 +60,42 @@ from atlasrag.server.service import (
 from atlasrag.server.sessions import SessionRegistry
 
 CoordinatorFactory = Callable[[RuntimeConfig], Awaitable[ApplicationCoordinator]]
+
+_WEB_CSP = (
+    "default-src 'none'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "connect-src 'self'; "
+    "img-src data:; "
+    "font-src 'none'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'none'; "
+    "frame-ancestors 'none'"
+)
+_WEB_ASSET_SPECS: dict[str, tuple[str, str]] = {
+    "index.html": ("text/html; charset=utf-8", _WEB_CSP),
+    "app.css": ("text/css; charset=utf-8", ""),
+    "app.js": ("application/javascript; charset=utf-8", ""),
+}
+
+
+def _load_web_assets() -> dict[str, tuple[bytes, str, dict[str, str]]]:
+    """Load allowlisted static Web Demo assets strictly from package resources."""
+
+    web_root = resource_files("atlasrag.server.web")
+    loaded: dict[str, tuple[bytes, str, dict[str, str]]] = {}
+    for asset_name, (media_type, csp) in _WEB_ASSET_SPECS.items():
+        asset_bytes = web_root.joinpath(asset_name).read_bytes()
+        headers = {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        }
+        if csp:
+            headers["Content-Security-Policy"] = csp
+        loaded[asset_name] = (asset_bytes, media_type, headers)
+    return loaded
 
 
 class _RequestSizeLimitExceeded(Exception):
@@ -413,6 +450,7 @@ def create_app(
 
     allowed_hosts = build_allowed_hosts(server_config)
     allowed_origins = build_allowed_origins(server_config)
+    web_assets = _load_web_assets()
     token_provider: Callable[[], str | None] = (
         (lambda: None) if control_token_provider is None else control_token_provider
     )
@@ -546,6 +584,27 @@ def create_app(
     ) -> JSONResponse:
         status, payload = translate_exception(exc)
         return _json_error_response(status, payload)
+
+    def _static_asset_response(asset_name: str) -> Response:
+        content, media_type, headers = web_assets[asset_name]
+        return Response(
+            content=content,
+            status_code=200,
+            media_type=media_type,
+            headers=headers,
+        )
+
+    @app.get("/", include_in_schema=False)
+    async def web_demo_index() -> Response:
+        return _static_asset_response("index.html")
+
+    @app.get("/static/app.css", include_in_schema=False)
+    async def web_demo_css() -> Response:
+        return _static_asset_response("app.css")
+
+    @app.get("/static/app.js", include_in_schema=False)
+    async def web_demo_js() -> Response:
+        return _static_asset_response("app.js")
 
     @app.get("/api/v1/health/live", response_model=LivenessResponse)
     async def health_live(request: Request) -> Response:
