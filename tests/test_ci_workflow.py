@@ -325,6 +325,7 @@ def test_stage12_ci_uses_isolated_real_services_and_cleanup(tmp_path: Path) -> N
     ):
         assert reference in stage12
     assert 'PLAYWRIGHT_VERSION: "1.60.0"' in stage12
+    assert "runs-on: ubuntu-24.04" in stage12
     assert (
         'uv pip install --python .venv/bin/python --target "${PLAYWRIGHT_SITE}"'
         in stage12

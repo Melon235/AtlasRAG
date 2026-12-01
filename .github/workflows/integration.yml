@@ -582,7 +582,7 @@ jobs:
 
   stage12-web-demo:
     name: Stage 12 Lightweight Web Demo Integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
       COMPOSE_PROJECT_NAME: atlasrag-stage12-ci-${{ github.run_id }}-${{ github.run_attempt }}
