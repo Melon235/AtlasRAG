@@ -15,10 +15,20 @@ if [[ "${ATLASRAG_WPB1_APPROVED:-}" != "1" || "${ATLASRAG_WPB1_ALLOW_PAID_DEEPSE
     printf '%s\n' "WP-B1 live execution is blocked: explicit owner authorization env flags missing." >&2
     exit 2
 fi
-if [[ -z "${DEEPSEEK_API_KEY:-}" ]]; then
-    printf '%s\n' "WP-B1 live execution requires non-empty DEEPSEEK_API_KEY." >&2
-    exit 2
-fi
+for required_var in \
+    ATLASRAG_WPB1_APPROVAL_REFERENCE \
+    ATLASRAG_WPB1_APPROVAL_PROVENANCE \
+    ATLASRAG_WPB1_QUALIFIED_COMMIT \
+    ATLASRAG_WPB1_EXPECTED_MANIFEST_DIGEST \
+    ATLASRAG_WPB1_OFFLINE_QUALIFICATION_ID \
+    ATLASRAG_WPB1_PRICING_CONFIRMED_AT \
+    DEEPSEEK_API_KEY
+do
+    if [[ -z "${!required_var:-}" ]]; then
+        printf '%s\n' "WP-B1 live execution requires non-empty ${required_var}." >&2
+        exit 2
+    fi
+done
 
 wpb_python=${WPB_PYTHON:-/home/melon/.cache/atlasrag-wpb-venv/bin/python}
 if [[ ! -x "${wpb_python}" ]]; then

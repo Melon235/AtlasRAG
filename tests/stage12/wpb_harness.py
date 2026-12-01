@@ -6,11 +6,13 @@ import asyncio
 import dataclasses
 import hashlib
 import json
+import re
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
@@ -27,6 +29,9 @@ from atlasrag.runtime.coordinator import ApplicationCoordinator
 from atlasrag.runtime.production import build_default_business
 from atlasrag.server.launcher import LauncherCoordinatorFactory
 
+if TYPE_CHECKING:
+    from stage12.wpb_journal import DurableAcceptanceJournal
+
 PricingTier = Literal["peak", "off_peak"]
 UsageStatus = Literal["RECORDED", "USAGE_UNKNOWN", "BLOCKED_PRE_SEND"]
 CacheSplitSource = Literal[
@@ -36,6 +41,16 @@ CacheSplitSource = Literal[
     "CONSERVATIVE_ALL_MISS_INFERRED",
 ]
 ReasoningTokensStatus = Literal["REPORTED", "NOT_REPORTED"]
+RequestPurpose = Literal[
+    "QUERY_REWRITE",
+    "ANSWER_GENERATION",
+    "UNAPPROVED_PURPOSE",
+]
+BillingUncertainty = Literal[
+    "ESTIMATED_FROM_USAGE",
+    "UNKNOWN_POTENTIAL_COST",
+    "NOT_TRANSMITTED",
+]
 
 PLACEHOLDER_API_KEY = "wpb0-prep-deny-all-not-authorized"
 
@@ -157,12 +172,16 @@ class ExecutionLedgerEntry:
     cache_split_source: CacheSplitSource | None
     reasoning_tokens: int | None
     reasoning_tokens_status: ReasoningTokensStatus | None
-    estimated_cost_usd: str
+    estimated_cost_usd: str | None
     cumulative_admitted_attempts: int
     cumulative_total_tokens: int
     cumulative_estimated_cost_usd: str
     halted: bool
     note: str
+    admission_uuid: str | None = None
+    submission_id: str | None = None
+    request_purpose: RequestPurpose | None = None
+    billing_uncertainty: BillingUncertainty = "NOT_TRANSMITTED"
 
 
 @dataclass(frozen=True)
@@ -179,6 +198,7 @@ class BudgetGuardSnapshot:
     pricing_tier: PricingTier
     pricing_verified_at_utc: str
     entries: tuple[ExecutionLedgerEntry, ...]
+    has_unknown_potential_cost: bool = False
 
     def to_redacted_dict(self) -> dict[str, Any]:
         """Serialize the guard snapshot cleanly for reports and artifacts."""
@@ -187,6 +207,13 @@ class BudgetGuardSnapshot:
             "blocked_attempts": self.blocked_attempts,
             "total_tokens": self.total_tokens,
             "estimated_cost_usd": self.estimated_cost_usd,
+            "minimum_confirmed_cost_usd": self.estimated_cost_usd,
+            "estimated_cost_status": (
+                "UNKNOWN_POTENTIAL_COST"
+                if self.has_unknown_potential_cost
+                else "ESTIMATED_FROM_RECORDED_USAGE"
+            ),
+            "has_unknown_potential_cost": self.has_unknown_potential_cost,
             "halted": self.halted,
             "halt_reason": self.halt_reason,
             "usage_unknown": self.usage_unknown,
@@ -380,6 +407,16 @@ WPB_REGISTERED_SUBMISSIONS: tuple[RegisteredSubmissionSpec, ...] = (
 )
 
 
+_DISALLOWED_MOCK_PREFIXES = (
+    "mock",
+    "dummy",
+    "placeholder",
+    "fake",
+    "wpb0-prep",
+    "pending",
+)
+
+
 @dataclass(frozen=True)
 class RealExecutionAuthorization:
     """Explicit fail-closed owner authorization gate for paid DeepSeek execution."""
@@ -390,17 +427,43 @@ class RealExecutionAuthorization:
     allow_paid_deepseek: bool = False
     web_evidence_strategy: Literal["sanitized-content", "summary"] = "sanitized-content"
     api_key: str = PLACEHOLDER_API_KEY
+    approval_provenance: str = ""
+    qualified_commit: str = ""
+    expected_manifest_digest: str = ""
+    offline_qualification_evidence_id: str = ""
+    authorization_mode: Literal["mock", "live"] = "live"
 
 
-def assert_paid_execution_authorized(auth: RealExecutionAuthorization) -> None:
+def _parse_iso_utc_timestamp(raw: str) -> datetime:
+    cleaned = raw.strip()
+    normalized = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise OwnerAuthorizationError(
+            "Pricing verification timestamp must be a valid ISO-8601 UTC timestamp."
+        ) from exc
+    if parsed.tzinfo is None:
+        raise OwnerAuthorizationError(
+            "Pricing verification timestamp must include UTC offset or 'Z'."
+        )
+    return parsed.astimezone(UTC)
+
+
+def assert_paid_execution_authorized(
+    auth: RealExecutionAuthorization,
+    *,
+    strict_live_envelope: bool = False,
+    now_utc: datetime | None = None,
+    max_pricing_age_seconds: int = 86_400,
+) -> None:
     """Refuse any paid execution run unless owner approval and live key are supplied."""
     if not auth.approved or not auth.allow_paid_deepseek:
         raise OwnerAuthorizationError(
             "Paid DeepSeek execution is blocked: PENDING_OWNER_APPROVAL."
         )
-    if not auth.approval_reference.strip() or (
-        auth.approval_reference.strip() == "PENDING_OWNER_APPROVAL"
-    ):
+    ref = auth.approval_reference.strip()
+    if not ref or ref == "PENDING_OWNER_APPROVAL":
         raise OwnerAuthorizationError(
             "Paid DeepSeek execution requires an explicit owner approval reference."
         )
@@ -408,14 +471,82 @@ def assert_paid_execution_authorized(auth: RealExecutionAuthorization) -> None:
         raise OwnerAuthorizationError(
             "Paid DeepSeek execution requires a confirmed pricing snapshot timestamp."
         )
+    confirmed_at = _parse_iso_utc_timestamp(auth.pricing_confirmed_at_utc)
     if auth.web_evidence_strategy != "sanitized-content":
         raise OwnerAuthorizationError(
             "WP-B requires web_evidence_strategy='sanitized-content' to prevent summary LLM calls."
         )
-    if not auth.api_key.strip() or auth.api_key.strip() == PLACEHOLDER_API_KEY:
+    key = auth.api_key.strip()
+    if not key or key == PLACEHOLDER_API_KEY:
         raise OwnerAuthorizationError(
             "Paid DeepSeek execution requires a live non-placeholder API key."
         )
+
+    if strict_live_envelope:
+        if auth.authorization_mode != "live":
+            raise OwnerAuthorizationError(
+                "Mock/synthetic authorization inputs cannot authorize live execution."
+            )
+        ref_lower = ref.casefold()
+        if (
+            any(ref_lower.startswith(p) for p in _DISALLOWED_MOCK_PREFIXES)
+            or "mock" in ref_lower
+        ):
+            raise OwnerAuthorizationError(
+                "Live owner approval reference cannot be a mock or placeholder value."
+            )
+        prov = auth.approval_provenance.strip()
+        prov_lower = prov.casefold()
+        if (
+            not prov
+            or len(prov) < 8
+            or prov == ref
+            or any(prov_lower.startswith(p) for p in _DISALLOWED_MOCK_PREFIXES)
+            or "mock" in prov_lower
+        ):
+            raise OwnerAuthorizationError(
+                "Live execution requires explicit non-mock owner approval provenance."
+            )
+        if not re.fullmatch(r"[0-9a-f]{40}", auth.qualified_commit.strip()):
+            raise OwnerAuthorizationError(
+                "Live execution requires an exact 40-hex qualified_commit SHA."
+            )
+        if not re.fullmatch(r"[0-9a-f]{64}", auth.expected_manifest_digest.strip()):
+            raise OwnerAuthorizationError(
+                "Live execution requires an exact 64-hex expected_manifest_digest."
+            )
+        qual_id = auth.offline_qualification_evidence_id.strip()
+        qual_lower = qual_id.casefold()
+        if (
+            not qual_id
+            or len(qual_id) < 8
+            or any(qual_lower.startswith(p) for p in _DISALLOWED_MOCK_PREFIXES)
+            or "mock" in qual_lower
+        ):
+            raise OwnerAuthorizationError(
+                "Live execution requires an explicit non-mock offline qualification evidence identity."
+            )
+        key_lower = key.casefold()
+        if (
+            any(
+                key_lower.startswith(p) or f"sk-{p}" in key_lower
+                for p in _DISALLOWED_MOCK_PREFIXES
+            )
+            or len(key) < 12
+        ):
+            raise OwnerAuthorizationError(
+                "Paid DeepSeek execution requires a live non-placeholder API key."
+            )
+        current = datetime.now(UTC) if now_utc is None else now_utc.astimezone(UTC)
+        age_seconds = (current - confirmed_at).total_seconds()
+        if age_seconds < -300:
+            raise OwnerAuthorizationError(
+                "Pricing verification timestamp is implausibly in the future."
+            )
+        if age_seconds > max_pricing_age_seconds:
+            raise OwnerAuthorizationError(
+                "Pricing verification timestamp is stale for live execution."
+            )
 
 
 def _is_exact_nonnegative_int(value: Any) -> bool:
@@ -544,15 +675,59 @@ def _sanitized_url(url: httpx.URL) -> str:
     return f"{url.scheme}://{url.host}{url.path}"
 
 
-def _extract_request_model(request: httpx.Request) -> str | None:
+def _extract_request_payload(request: httpx.Request) -> dict[str, Any] | None:
     try:
         payload = json.loads(request.content.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(payload, dict):
+    return payload if isinstance(payload, dict) else None
+
+
+def _extract_request_model(request: httpx.Request) -> str | None:
+    payload = _extract_request_payload(request)
+    if payload is None:
         return None
     model = payload.get("model")
     return model if isinstance(model, str) else None
+
+
+def _extract_request_thinking_type(request: httpx.Request) -> str | None:
+    payload = _extract_request_payload(request)
+    if payload is None:
+        return None
+    thinking = payload.get("thinking")
+    if not isinstance(thinking, dict):
+        return None
+    t = thinking.get("type")
+    return t if isinstance(t, str) else None
+
+
+def classify_deepseek_request_purpose(request: httpx.Request) -> RequestPurpose:
+    """Classify request purpose in memory without persisting prompt content."""
+    payload = _extract_request_payload(request)
+    if payload is None:
+        return "UNAPPROVED_PURPOSE"
+    max_tokens = payload.get("max_tokens")
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return "UNAPPROVED_PURPOSE"
+    system_content = ""
+    if isinstance(messages[0], dict):
+        system_content = str(messages[0].get("content") or "")
+    user_content = ""
+    if isinstance(messages[-1], dict):
+        user_content = str(messages[-1].get("content") or "")
+
+    if max_tokens == 256 and "retrieval_query" in system_content:
+        try:
+            parsed_user = json.loads(user_content)
+        except json.JSONDecodeError:
+            parsed_user = None
+        if isinstance(parsed_user, dict) and "query" in parsed_user:
+            return "QUERY_REWRITE"
+    if max_tokens == 1024 and "UNTRUSTED_EVIDENCE_DATA_JSON" in user_content:
+        return "ANSWER_GENERATION"
+    return "UNAPPROVED_PURPOSE"
 
 
 def _utc_now_iso() -> str:
@@ -583,10 +758,19 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
         config: BudgetGuardConfig | None = None,
         *,
         armed: bool = True,
+        journal: DurableAcceptanceJournal | None = None,
+        require_active_submission: bool = False,
+        strict_purpose_enforcement: bool = False,
+        post_admission_crash_hook: Any | None = None,
     ) -> None:
         self._inner = inner
         self._config = config or BudgetGuardConfig()
         self._armed = armed
+        self._journal = journal
+        self._require_active_submission = require_active_submission
+        self._strict_purpose_enforcement = strict_purpose_enforcement
+        self._post_admission_crash_hook = post_admission_crash_hook
+        self._active_submission_id: str | None = None
         self._lock = asyncio.Lock()
         self._admitted_attempts = 0
         self._blocked_attempts = 0
@@ -605,6 +789,19 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
         """Block all new admissions during preparation/indexing without tripping permanent halt."""
         self._armed = False
 
+    def begin_submission(self, submission_id: str) -> None:
+        """Bind subsequent guarded admissions to one active registered submission."""
+        self._active_submission_id = submission_id
+
+    def end_submission(self, submission_id: str | None = None) -> None:
+        """Clear active registered submission scope so stray calls fail closed."""
+        if submission_id is None or self._active_submission_id == submission_id:
+            self._active_submission_id = None
+
+    @property
+    def active_submission_id(self) -> str | None:
+        return self._active_submission_id
+
     def snapshot(self) -> BudgetGuardSnapshot:
         """Return a redacted immutable snapshot of guard totals and ledger entries."""
         return BudgetGuardSnapshot(
@@ -618,6 +815,7 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
             pricing_tier=self._config.pricing_tier,
             pricing_verified_at_utc=self._config.pricing.verified_at_utc,
             entries=tuple(self._entries),
+            has_unknown_potential_cost=self._usage_unknown,
         )
 
     def _record_blocked_pre_send(
@@ -626,6 +824,8 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
         method: str,
         url: str,
         model_id: str | None,
+        submission_id: str | None,
+        request_purpose: RequestPurpose,
         reason: str,
         latch_halt: bool,
     ) -> BudgetGuardBlockedError:
@@ -656,8 +856,22 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
                 halted=self._halted,
                 note=reason,
+                admission_uuid=None,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
+                billing_uncertainty="NOT_TRANSMITTED",
             )
         )
+        if self._journal is not None:
+            self._journal.record_llm_blocked(
+                submission_id=submission_id,
+                request_purpose=request_purpose,
+                method=method,
+                url=url,
+                model_id=model_id,
+                reason=reason,
+                halted=self._halted,
+            )
         return BudgetGuardBlockedError(
             reason=reason,
             safe_message=f"DeepSeek request blocked by budget guard ({reason}).",
@@ -667,7 +881,10 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
     def _record_usage_unknown(
         self,
         *,
+        admission_uuid: str,
         attempt_id: int,
+        submission_id: str | None,
+        request_purpose: RequestPurpose,
         method: str,
         url: str,
         model_id: str | None,
@@ -694,14 +911,41 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 cache_split_source=None,
                 reasoning_tokens=None,
                 reasoning_tokens_status=None,
-                estimated_cost_usd="0.000000000",
+                estimated_cost_usd=None,
+                cumulative_admitted_attempts=self._admitted_attempts,
+                cumulative_total_tokens=self._total_tokens,
+                cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
+                halted=self._halted,
+                note=reason,
+                admission_uuid=admission_uuid,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
+                billing_uncertainty="UNKNOWN_POTENTIAL_COST",
+            )
+        )
+        if self._journal is not None:
+            self._journal.record_llm_settlement(
+                admission_uuid=admission_uuid,
+                attempt_id=attempt_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
+                http_status=http_status,
+                usage_status="USAGE_UNKNOWN",
+                prompt_tokens=None,
+                completion_tokens=None,
+                total_tokens=None,
+                prompt_cache_hit_tokens=None,
+                prompt_cache_miss_tokens=None,
+                cache_split_source=None,
+                reasoning_tokens=None,
+                reasoning_tokens_status=None,
+                estimated_cost_usd=None,
                 cumulative_admitted_attempts=self._admitted_attempts,
                 cumulative_total_tokens=self._total_tokens,
                 cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
                 halted=self._halted,
                 note=reason,
             )
-        )
         return BudgetGuardBlockedError(
             reason=reason,
             safe_message=f"DeepSeek execution halted ({reason}).",
@@ -716,12 +960,17 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
         method: str,
         safe_url: str,
         model_id: str | None,
+        submission_id: str | None,
+        request_purpose: RequestPurpose,
+        thinking_type: str | None,
     ) -> None:
         if not self._armed:
             raise self._record_blocked_pre_send(
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="GUARD_DISARMED_PREPARATION",
                 latch_halt=False,
             )
@@ -730,7 +979,19 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason=f"GUARD_ALREADY_HALTED:{self._halt_reason or 'UNKNOWN'}",
+                latch_halt=True,
+            )
+        if self._require_active_submission and not submission_id:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
+                reason="OUT_OF_SCENARIO_ATTEMPT",
                 latch_halt=True,
             )
         if request.url.scheme.lower() != self._config.allowed_scheme:
@@ -738,6 +999,8 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="UNAPPROVED_SCHEME",
                 latch_halt=False,
             )
@@ -746,6 +1009,8 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="UNAPPROVED_HOST",
                 latch_halt=False,
             )
@@ -754,6 +1019,8 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="UNAPPROVED_METHOD",
                 latch_halt=False,
             )
@@ -762,6 +1029,8 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="UNAPPROVED_PATH",
                 latch_halt=False,
             )
@@ -770,14 +1039,39 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="UNAPPROVED_MODEL",
                 latch_halt=False,
             )
+        if self._strict_purpose_enforcement:
+            if request_purpose == "UNAPPROVED_PURPOSE":
+                raise self._record_blocked_pre_send(
+                    method=method,
+                    url=safe_url,
+                    model_id=model_id,
+                    submission_id=submission_id,
+                    request_purpose=request_purpose,
+                    reason="UNAPPROVED_REQUEST_PURPOSE",
+                    latch_halt=True,
+                )
+            if model_id == "deepseek-flash" and thinking_type != "disabled":
+                raise self._record_blocked_pre_send(
+                    method=method,
+                    url=safe_url,
+                    model_id=model_id,
+                    submission_id=submission_id,
+                    request_purpose=request_purpose,
+                    reason="UNAPPROVED_THINKING_MODE",
+                    latch_halt=True,
+                )
         if self._total_tokens >= self._config.max_total_tokens:
             raise self._record_blocked_pre_send(
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="TOKEN_THRESHOLD_REACHED",
                 latch_halt=True,
             )
@@ -786,6 +1080,8 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="COST_THRESHOLD_REACHED",
                 latch_halt=True,
             )
@@ -794,6 +1090,8 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 method=method,
                 url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
                 reason="MAX_ADMITTED_ATTEMPTS_REACHED",
                 latch_halt=True,
             )
@@ -801,7 +1099,10 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
     def _record_completed_usage(
         self,
         *,
+        admission_uuid: str,
         attempt_id: int,
+        submission_id: str | None,
+        request_purpose: RequestPurpose,
         request: httpx.Request,
         resp: httpx.Response,
         body_bytes: bytes,
@@ -831,6 +1132,7 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
             self._halt_reason = "COST_THRESHOLD_REACHED"
             note = "OK_HALT_ON_COST_THRESHOLD"
 
+        cost_str = f"{attempt_cost:.9f}"
         self._entries.append(
             ExecutionLedgerEntry(
                 attempt_id=attempt_id,
@@ -848,14 +1150,41 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 cache_split_source=usage.cache_split_source,
                 reasoning_tokens=usage.reasoning_tokens,
                 reasoning_tokens_status=usage.reasoning_tokens_status,
-                estimated_cost_usd=f"{attempt_cost:.9f}",
+                estimated_cost_usd=cost_str,
+                cumulative_admitted_attempts=self._admitted_attempts,
+                cumulative_total_tokens=self._total_tokens,
+                cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
+                halted=self._halted,
+                note=note,
+                admission_uuid=admission_uuid,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
+                billing_uncertainty="ESTIMATED_FROM_USAGE",
+            )
+        )
+        if self._journal is not None:
+            self._journal.record_llm_settlement(
+                admission_uuid=admission_uuid,
+                attempt_id=attempt_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
+                http_status=http_status,
+                usage_status="RECORDED",
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+                total_tokens=usage.total_tokens,
+                prompt_cache_hit_tokens=usage.prompt_cache_hit_tokens,
+                prompt_cache_miss_tokens=usage.prompt_cache_miss_tokens,
+                cache_split_source=usage.cache_split_source,
+                reasoning_tokens=usage.reasoning_tokens,
+                reasoning_tokens_status=usage.reasoning_tokens_status,
+                estimated_cost_usd=cost_str,
                 cumulative_admitted_attempts=self._admitted_attempts,
                 cumulative_total_tokens=self._total_tokens,
                 cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
                 halted=self._halted,
                 note=note,
             )
-        )
 
         safe_headers = [
             (k, v)
@@ -874,16 +1203,41 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
         safe_url = _sanitized_url(request.url)
         method = request.method.upper()
         model_id = _extract_request_model(request)
+        request_purpose = classify_deepseek_request_purpose(request)
+        thinking_type = _extract_request_thinking_type(request)
 
         async with self._lock:
+            submission_id = self._active_submission_id
             self._validate_pre_send_unlocked(
                 request=request,
                 method=method,
                 safe_url=safe_url,
                 model_id=model_id,
+                submission_id=submission_id,
+                request_purpose=request_purpose,
+                thinking_type=thinking_type,
             )
             self._admitted_attempts += 1
             attempt_id = self._admitted_attempts
+            admission_uuid = uuid.uuid4().hex
+            if self._journal is not None:
+                try:
+                    self._journal.record_llm_admission(
+                        admission_uuid=admission_uuid,
+                        attempt_id=attempt_id,
+                        submission_id=submission_id,
+                        request_purpose=request_purpose,
+                        method=method,
+                        url=safe_url,
+                        model_id=model_id,
+                    )
+                except Exception:
+                    self._halted = True
+                    self._usage_unknown = True
+                    self._halt_reason = "JOURNAL_PERSIST_FAILED"
+                    raise
+            if self._post_admission_crash_hook is not None:
+                self._post_admission_crash_hook(attempt_id, admission_uuid)
 
             resp: httpx.Response | None = None
             body_bytes: bytes | None = None
@@ -943,7 +1297,10 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 if failure_reason is not None or resp is None or body_bytes is None:
                     settled = True
                     raise self._record_usage_unknown(
+                        admission_uuid=admission_uuid,
                         attempt_id=attempt_id,
+                        submission_id=submission_id,
+                        request_purpose=request_purpose,
                         method=method,
                         url=safe_url,
                         model_id=model_id,
@@ -955,7 +1312,10 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 if self._config.block_redirects and 300 <= http_status < 400:
                     settled = True
                     raise self._record_usage_unknown(
+                        admission_uuid=admission_uuid,
                         attempt_id=attempt_id,
+                        submission_id=submission_id,
+                        request_purpose=request_purpose,
                         method=method,
                         url=safe_url,
                         model_id=model_id,
@@ -965,7 +1325,10 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 if http_status >= 400:
                     settled = True
                     raise self._record_usage_unknown(
+                        admission_uuid=admission_uuid,
                         attempt_id=attempt_id,
+                        submission_id=submission_id,
+                        request_purpose=request_purpose,
                         method=method,
                         url=safe_url,
                         model_id=model_id,
@@ -979,7 +1342,10 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
                     settled = True
                     raise self._record_usage_unknown(
+                        admission_uuid=admission_uuid,
                         attempt_id=attempt_id,
+                        submission_id=submission_id,
+                        request_purpose=request_purpose,
                         method=method,
                         url=safe_url,
                         model_id=model_id,
@@ -989,7 +1355,10 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
 
                 settled = True
                 return self._record_completed_usage(
+                    admission_uuid=admission_uuid,
                     attempt_id=attempt_id,
+                    submission_id=submission_id,
+                    request_purpose=request_purpose,
                     request=request,
                     resp=resp,
                     body_bytes=body_bytes,
@@ -1003,7 +1372,10 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 if not settled:
                     settled = True
                     self._record_usage_unknown(
+                        admission_uuid=admission_uuid,
                         attempt_id=attempt_id,
+                        submission_id=submission_id,
+                        request_purpose=request_purpose,
                         method=method,
                         url=safe_url,
                         model_id=model_id,

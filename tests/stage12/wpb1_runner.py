@@ -14,16 +14,17 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 
+from atlasrag.config.models import RuntimeConfig
 from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION
 from atlasrag.providers.reranker.bge import (
     BGE_RERANKER_MODEL_ID,
@@ -36,6 +37,7 @@ from atlasrag.server.auth import (
 )
 from stage12.wpb_harness import (
     DEFAULT_DEEPSEEK_PRICING,
+    PLACEHOLDER_API_KEY,
     WPB_CORPUS_TOTAL_BYTES,
     WPB_REGISTERED_SUBMISSIONS,
     WPB_SYNTHETIC_FIXTURES,
@@ -44,18 +46,32 @@ from stage12.wpb_harness import (
     RealExecutionAuthorization,
     assert_paid_execution_authorized,
 )
+from stage12.wpb_journal import (
+    DurableAcceptanceJournal,
+    JournalPersistenceError,
+    claim_durable_one_shot,
+    default_live_claim_dir,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACCEPTED_WPB0_COMMIT = "c86acc5c25415baaf7df61284443d3bb13ada344"
-OWNER_APPROVAL_REFERENCE = (
-    "Melon235/AtlasRAG Stage 12 WP-B1 Final Paid Real RAG Acceptance Authorization "
-    "(2026-12-01T17:58:55+08:00)"
-)
-MANIFEST_VERSION = "stage12-wpb1-v1"
+EXPECTED_CHUNK_COUNTS: dict[str, int] = {
+    "01_helios_overview.md": 5,
+    "02_helios_cache_policy.md": 4,
+    "03_aurora_scheduler_notes.txt": 2,
+    "04_borealis_storage.md": 2,
+}
+MOCK_SYNTHETIC_APPROVAL_REFERENCE = "MOCK_ONLY_SYNTHETIC_QUALIFICATION_REF"
+MOCK_SYNTHETIC_APPROVAL_PROVENANCE = "MOCK_ONLY_SYNTHETIC_PROVENANCE"
+MOCK_SYNTHETIC_QUALIFICATION_ID = "MOCK_ONLY_QUALIFICATION_ID"
+MANIFEST_VERSION = "stage12-wpb1-v2"
 EXECUTABLE_FILES = (
     "src/atlasrag/providers/generation/deepseek.py",
     "tests/stage12/wpb_harness.py",
+    "tests/stage12/wpb_journal.py",
     "tests/stage12/wpb1_runner.py",
+    "tests/integration/test_stage12_wpb1_acceptance.py",
+    "scripts/stage12_wpb1_run.sh",
 )
 
 RunnerMode = Literal["mock", "live"]
@@ -70,10 +86,79 @@ def compute_executable_hashes(repo_root: Path = REPO_ROOT) -> dict[str, str]:
     return {rel: _sha256_file(repo_root / rel) for rel in EXECUTABLE_FILES}
 
 
+def validate_effective_runtime_config(
+    runtime_config: RuntimeConfig,
+    *,
+    expected_device: str = "cuda",
+    allow_mock_key: bool = False,
+) -> dict[str, Any]:
+    """Validate an actual RuntimeConfig object and return its redacted invariant summary."""
+    if runtime_config.models.query_model_id != "deepseek-flash":
+        raise OwnerAuthorizationError(
+            f"Effective query_model_id must be 'deepseek-flash', got {runtime_config.models.query_model_id!r}."
+        )
+    if runtime_config.models.generation_model_id != "deepseek-flash":
+        raise OwnerAuthorizationError(
+            f"Effective generation_model_id must be 'deepseek-flash', got {runtime_config.models.generation_model_id!r}."
+        )
+    if runtime_config.models.model_device != expected_device:
+        raise OwnerAuthorizationError(
+            f"Effective model_device must be {expected_device!r}, got {runtime_config.models.model_device!r}."
+        )
+    if runtime_config.answer.web_evidence_strategy != "sanitized-content":
+        raise OwnerAuthorizationError(
+            f"Effective web_evidence_strategy must be 'sanitized-content', got {runtime_config.answer.web_evidence_strategy!r}."
+        )
+    if not runtime_config.cache.query_cache_enabled:
+        raise OwnerAuthorizationError(
+            "Effective query_cache_enabled must be True for Stage 12 acceptance."
+        )
+    if runtime_config.part_i.embedding_dimension != 1024:
+        raise OwnerAuthorizationError(
+            f"Effective embedding_dimension must be 1024, got {runtime_config.part_i.embedding_dimension}."
+        )
+    if not allow_mock_key:
+        secret_key = runtime_config.models.deepseek_api_key.get_secret_value().strip()
+        if not secret_key or secret_key == PLACEHOLDER_API_KEY:
+            raise OwnerAuthorizationError(
+                "Effective runtime deepseek_api_key must not be empty or placeholder in live mode."
+            )
+        searxng_url = str(runtime_config.infrastructure.searxng_url or "").strip()
+        if not searxng_url.startswith(("http://", "https://")):
+            raise OwnerAuthorizationError(
+                "Effective runtime searxng_url must be configured in live mode."
+            )
+
+    return {
+        "embedding_model_id": QWEN_MODEL_ID,
+        "embedding_model_revision": QWEN_REVISION,
+        "reranker_model_id": BGE_RERANKER_MODEL_ID,
+        "reranker_model_revision": BGE_RERANKER_REVISION,
+        "query_model_id": runtime_config.models.query_model_id,
+        "generation_model_id": runtime_config.models.generation_model_id,
+        "thinking_mode": "disabled",
+        "rewrite_max_tokens": 256,
+        "generation_max_tokens": 1024,
+        "web_evidence_strategy": runtime_config.answer.web_evidence_strategy,
+        "summary_provider_disabled": True,
+        "model_device": runtime_config.models.model_device,
+        "embedding_dimension": runtime_config.part_i.embedding_dimension,
+        "query_cache_enabled": runtime_config.cache.query_cache_enabled,
+        "parent_cache_enabled": runtime_config.cache.parent_cache_enabled,
+        "generation_prompt_version": runtime_config.answer.generation_prompt_version,
+        "compression_strategy": runtime_config.answer.compression_strategy,
+    }
+
+
 def compute_runtime_fingerprint(
     *,
     model_device: str,
     web_evidence_strategy: str,
+    embedding_dimension: int = 1024,
+    query_cache_enabled: bool = True,
+    parent_cache_enabled: bool = True,
+    generation_prompt_version: str = "generation-v1",
+    compression_strategy: str = "lossless-v1",
 ) -> str:
     """Compute a deterministic fingerprint of the frozen runtime configuration."""
     payload = {
@@ -89,6 +174,11 @@ def compute_runtime_fingerprint(
         "generation_max_tokens": 1024,
         "web_evidence_strategy": web_evidence_strategy,
         "summary_provider_disabled": True,
+        "embedding_dimension": embedding_dimension,
+        "query_cache_enabled": query_cache_enabled,
+        "parent_cache_enabled": parent_cache_enabled,
+        "generation_prompt_version": generation_prompt_version,
+        "compression_strategy": compression_strategy,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -96,10 +186,9 @@ def compute_runtime_fingerprint(
 
 @dataclass(frozen=True)
 class ExecutionManifest:
-    """Frozen manifest binding WP-B1 owner authorization to exact code, data, and caps."""
+    """Frozen manifest binding WP-B1 execution to exact code, data, runtime, and caps."""
 
     manifest_version: str
-    owner_approval_reference: str
     accepted_wpb0_commit: str
     qualified_commit: str
     executable_hashes: dict[str, str]
@@ -110,7 +199,6 @@ class ExecutionManifest:
     runtime_config_fingerprint: str
     pricing_snapshot: dict[str, Any]
     budget_config: dict[str, Any]
-    offline_qualification_evidence: dict[str, Any]
 
     def canonical_json(self) -> str:
         return json.dumps(
@@ -126,17 +214,43 @@ class ExecutionManifest:
 def build_frozen_manifest(
     *,
     qualified_commit: str,
-    owner_approval_reference: str = OWNER_APPROVAL_REFERENCE,
     model_device: str = "cuda",
-    offline_qualification_evidence: dict[str, Any] | None = None,
+    runtime_config: RuntimeConfig | None = None,
+    allow_mock_key: bool = False,
     repo_root: Path = REPO_ROOT,
 ) -> ExecutionManifest:
     """Build the canonical frozen WP-B1 execution manifest from repository constants."""
     guard_cfg = BudgetGuardConfig()
     pricing = DEFAULT_DEEPSEEK_PRICING
+    if runtime_config is not None:
+        model_spec = validate_effective_runtime_config(
+            runtime_config,
+            expected_device=model_device,
+            allow_mock_key=allow_mock_key,
+        )
+    else:
+        model_spec = {
+            "embedding_model_id": QWEN_MODEL_ID,
+            "embedding_model_revision": QWEN_REVISION,
+            "reranker_model_id": BGE_RERANKER_MODEL_ID,
+            "reranker_model_revision": BGE_RERANKER_REVISION,
+            "query_model_id": "deepseek-flash",
+            "generation_model_id": "deepseek-flash",
+            "thinking_mode": "disabled",
+            "rewrite_max_tokens": 256,
+            "generation_max_tokens": 1024,
+            "web_evidence_strategy": "sanitized-content",
+            "summary_provider_disabled": True,
+            "model_device": model_device,
+            "embedding_dimension": 1024,
+            "query_cache_enabled": True,
+            "parent_cache_enabled": True,
+            "generation_prompt_version": "generation-v1",
+            "compression_strategy": "lossless-v1",
+        }
+
     return ExecutionManifest(
         manifest_version=MANIFEST_VERSION,
-        owner_approval_reference=owner_approval_reference,
         accepted_wpb0_commit=ACCEPTED_WPB0_COMMIT,
         qualified_commit=qualified_commit,
         executable_hashes=compute_executable_hashes(repo_root),
@@ -162,23 +276,15 @@ def build_frozen_manifest(
             }
             for sub in WPB_REGISTERED_SUBMISSIONS
         ),
-        model_config_spec={
-            "embedding_model_id": QWEN_MODEL_ID,
-            "embedding_model_revision": QWEN_REVISION,
-            "reranker_model_id": BGE_RERANKER_MODEL_ID,
-            "reranker_model_revision": BGE_RERANKER_REVISION,
-            "query_model_id": "deepseek-flash",
-            "generation_model_id": "deepseek-flash",
-            "thinking_mode": "disabled",
-            "rewrite_max_tokens": 256,
-            "generation_max_tokens": 1024,
-            "web_evidence_strategy": "sanitized-content",
-            "summary_provider_disabled": True,
-            "model_device": model_device,
-        },
+        model_config_spec=model_spec,
         runtime_config_fingerprint=compute_runtime_fingerprint(
-            model_device=model_device,
-            web_evidence_strategy="sanitized-content",
+            model_device=str(model_spec["model_device"]),
+            web_evidence_strategy=str(model_spec["web_evidence_strategy"]),
+            embedding_dimension=int(model_spec["embedding_dimension"]),
+            query_cache_enabled=bool(model_spec["query_cache_enabled"]),
+            parent_cache_enabled=bool(model_spec["parent_cache_enabled"]),
+            generation_prompt_version=str(model_spec["generation_prompt_version"]),
+            compression_strategy=str(model_spec["compression_strategy"]),
         ),
         pricing_snapshot={
             "source_url": pricing.source_url,
@@ -199,25 +305,68 @@ def build_frozen_manifest(
             "block_redirects": guard_cfg.block_redirects,
             "allowed_models": sorted(guard_cfg.allowed_models),
         },
-        offline_qualification_evidence=offline_qualification_evidence or {},
     )
+
+
+def parse_live_execution_env(
+    environ: Mapping[str, str] | None = None,
+) -> RealExecutionAuthorization:
+    """Parse mandatory external live-mode authorization inputs with zero fallbacks."""
+    env = os.environ if environ is None else environ
+    auth = RealExecutionAuthorization(
+        approved=str(env.get("ATLASRAG_WPB1_APPROVED", "")).strip() == "1",
+        allow_paid_deepseek=(
+            str(env.get("ATLASRAG_WPB1_ALLOW_PAID_DEEPSEEK", "")).strip() == "1"
+        ),
+        approval_reference=str(env.get("ATLASRAG_WPB1_APPROVAL_REFERENCE", "")).strip(),
+        approval_provenance=str(
+            env.get("ATLASRAG_WPB1_APPROVAL_PROVENANCE", "")
+        ).strip(),
+        qualified_commit=str(env.get("ATLASRAG_WPB1_QUALIFIED_COMMIT", "")).strip(),
+        expected_manifest_digest=str(
+            env.get("ATLASRAG_WPB1_EXPECTED_MANIFEST_DIGEST", "")
+        ).strip(),
+        offline_qualification_evidence_id=str(
+            env.get("ATLASRAG_WPB1_OFFLINE_QUALIFICATION_ID", "")
+        ).strip(),
+        pricing_confirmed_at_utc=str(
+            env.get("ATLASRAG_WPB1_PRICING_CONFIRMED_AT", "")
+        ).strip(),
+        web_evidence_strategy="sanitized-content",
+        api_key=str(env.get("DEEPSEEK_API_KEY", "")).strip(),
+        authorization_mode="live",
+    )
+    assert_paid_execution_authorized(auth, strict_live_envelope=True)
+    return auth
 
 
 def verify_manifest_and_authorization(
     *,
     manifest: ExecutionManifest,
     auth: RealExecutionAuthorization,
+    mode: RunnerMode = "live",
     expected_manifest_digest: str | None = None,
     expected_executable_hashes: dict[str, str] | None = None,
+    runtime_config: RuntimeConfig | None = None,
     require_clean_git_tree: bool = False,
+    now_utc: datetime | None = None,
     repo_root: Path = REPO_ROOT,
 ) -> tuple[str, str]:
     """Fail-closed binding verification before constructing any paid provider client."""
-    assert_paid_execution_authorized(auth)
-
-    if auth.approval_reference.strip() != manifest.owner_approval_reference.strip():
+    is_live = mode == "live"
+    if not is_live and auth.authorization_mode != "mock":
         raise OwnerAuthorizationError(
-            "Owner approval reference mismatch between authorization and frozen manifest."
+            "Mock mode requires explicit mock authorization envelope isolation."
+        )
+    assert_paid_execution_authorized(
+        auth,
+        strict_live_envelope=is_live,
+        now_utc=now_utc,
+    )
+
+    if auth.qualified_commit.strip() != manifest.qualified_commit:
+        raise OwnerAuthorizationError(
+            "qualified_commit mismatch between authorization and manifest."
         )
     if manifest.manifest_version != MANIFEST_VERSION:
         raise OwnerAuthorizationError("Manifest version mismatch.")
@@ -283,9 +432,27 @@ def verify_manifest_and_authorization(
             "Manifest model specification differs from approved WP-B1 settings."
         )
 
+    if runtime_config is not None:
+        runtime_spec = validate_effective_runtime_config(
+            runtime_config,
+            expected_device=str(models.get("model_device", "cuda")),
+            allow_mock_key=not is_live,
+        )
+        if runtime_spec != models:
+            raise OwnerAuthorizationError(
+                "Effective RuntimeConfig differs from frozen manifest model_config_spec."
+            )
+
     expected_fp = compute_runtime_fingerprint(
         model_device=str(models.get("model_device", "cuda")),
         web_evidence_strategy="sanitized-content",
+        embedding_dimension=int(models.get("embedding_dimension", 1024)),
+        query_cache_enabled=bool(models.get("query_cache_enabled", True)),
+        parent_cache_enabled=bool(models.get("parent_cache_enabled", True)),
+        generation_prompt_version=str(
+            models.get("generation_prompt_version", "generation-v1")
+        ),
+        compression_strategy=str(models.get("compression_strategy", "lossless-v1")),
     )
     if manifest.runtime_config_fingerprint != expected_fp:
         raise OwnerAuthorizationError("Manifest runtime_config_fingerprint mismatch.")
@@ -356,7 +523,21 @@ def verify_manifest_and_authorization(
             )
 
     digest = manifest.digest()
-    if expected_manifest_digest is not None and digest != expected_manifest_digest:
+    effective_expected = (
+        auth.expected_manifest_digest.strip()
+        if expected_manifest_digest is None
+        else expected_manifest_digest.strip()
+    )
+    if is_live:
+        if not re.fullmatch(r"[0-9a-f]{64}", effective_expected):
+            raise OwnerAuthorizationError(
+                "Live WP-B1 execution requires an exact 64-hex expected_manifest_digest."
+            )
+        if digest != effective_expected:
+            raise OwnerAuthorizationError(
+                "Manifest SHA-256 digest does not match expected frozen digest."
+            )
+    elif effective_expected and digest != effective_expected:
         raise OwnerAuthorizationError(
             "Manifest SHA-256 digest does not match expected frozen digest."
         )
@@ -367,41 +548,42 @@ def verify_manifest_and_authorization(
 
 def claim_one_shot_execution(
     *,
-    claim_dir: Path,
+    mode: RunnerMode = "live",
+    claim_dir: Path | None = None,
     execution_id: str,
     manifest_digest: str,
-) -> tuple[Path, Path]:
-    """Atomically claim one-shot WP-B1 execution to block accidental repeat paid runs."""
-    claim_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(claim_dir, 0o700)
-    exec_claim = claim_dir / f"{execution_id}.claim.json"
-    digest_claim = claim_dir / f"manifest_{manifest_digest[:24]}.claim.json"
-    payload = json.dumps(
-        {
-            "execution_id": execution_id,
-            "manifest_digest": manifest_digest,
-            "claimed_at_utc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-            "pid": os.getpid(),
-        },
-        indent=2,
-    ).encode("utf-8")
-
-    created: list[Path] = []
+    qualified_commit: str,
+    auth: RealExecutionAuthorization,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[Path, Path, Path, Path]:
+    """Atomically and durably claim one-shot WP-B1 execution before any paid HTTP call."""
+    if mode == "live":
+        resolved_dir = (
+            default_live_claim_dir(environ) if claim_dir is None else claim_dir
+        )
+    else:
+        if claim_dir is None:
+            raise OwnerAuthorizationError(
+                "Mock execution requires an explicit isolated mock claim_dir."
+            )
+        resolved_dir = claim_dir
     try:
-        for path in (exec_claim, digest_claim):
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                os.write(fd, payload)
-            finally:
-                os.close(fd)
-            created.append(path)
+        return claim_durable_one_shot(
+            claim_dir=resolved_dir,
+            mode=mode,
+            execution_id=execution_id,
+            manifest_digest=manifest_digest,
+            qualified_commit=qualified_commit,
+            approval_reference=auth.approval_reference,
+            approval_provenance=auth.approval_provenance,
+            offline_qualification_evidence_id=auth.offline_qualification_evidence_id,
+        )
+    except JournalPersistenceError as exc:
+        raise OwnerAuthorizationError(exc.safe_message) from None
     except FileExistsError as exc:
-        for path in created:
-            path.unlink(missing_ok=True)
         raise OwnerAuthorizationError(
-            f"Duplicate/repeat WP-B1 paid execution blocked by one-shot claim: {exc.filename}"
+            f"Duplicate/repeat WP-B1 execution blocked by durable one-shot claim: {exc.filename}"
         ) from None
-    return exec_claim, digest_claim
 
 
 class GuardIpcClient:
@@ -412,10 +594,9 @@ class GuardIpcClient:
         self._token = token
         self._timeout = timeout
 
-    def call(self, action: str) -> dict[str, Any]:
-        payload = (
-            json.dumps({"token": self._token, "action": action}).encode("utf-8") + b"\n"
-        )
+    def call(self, action: str, **params: Any) -> dict[str, Any]:
+        req_body: dict[str, Any] = {"token": self._token, "action": action, **params}
+        payload = json.dumps(req_body).encode("utf-8") + b"\n"
         with socket.create_connection(
             ("127.0.0.1", self._port), timeout=self._timeout
         ) as sock:
@@ -443,8 +624,12 @@ async def start_guard_ipc_server(
     guard: Any,
     barrier: Any,
     event_log: list[dict[str, Any]],
+    coordinator_ref: dict[str, Any],
+    session_probe_fn: Callable[[str], dict[str, Any]] | None = None,
+    cache_probe_fn: Callable[[str, str, dict[str, str] | None], dict[str, Any]]
+    | None = None,
 ) -> asyncio.base_events.Server:
-    """Expose guard arm/barrier/status cleanly on the ServerLauncher asyncio loop."""
+    """Expose guard/barrier/settlement probes cleanly on the ServerLauncher asyncio loop."""
 
     async def _handle(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -460,6 +645,16 @@ async def start_guard_ipc_server(
             if action == "arm_guard":
                 guard.arm()
                 resp: dict[str, Any] = {"ok": True, "armed": True}
+            elif action == "begin_submission":
+                sub_id = str(req.get("submission_id", ""))
+                guard.begin_submission(sub_id)
+                resp = {"ok": True, "active_submission_id": sub_id}
+            elif action == "end_submission":
+                sub_id_opt = req.get("submission_id")
+                guard.end_submission(
+                    str(sub_id_opt) if sub_id_opt is not None else None
+                )
+                resp = {"ok": True, "active_submission_id": guard.active_submission_id}
             elif action == "arm_barrier":
                 barrier.arm_next_request()
                 resp = {"ok": True, "barrier_armed": True}
@@ -470,13 +665,42 @@ async def start_guard_ipc_server(
                     "arrived": True,
                     "guard": guard.snapshot().to_redacted_dict(),
                 }
+            elif action == "settlement_probe":
+                coord = coordinator_ref.get("coordinator")
+                session_id = str(req.get("session_id", ""))
+                extra_slot = (
+                    session_probe_fn(session_id) if session_probe_fn is not None else {}
+                )
+                resp = {
+                    "ok": True,
+                    "gate_active_queries": (
+                        coord.gate.active_queries if coord is not None else None
+                    ),
+                    "gate_mode": (coord.gate.mode.value if coord is not None else None),
+                    "in_flight_tasks_count": (
+                        len(coord.tasks.snapshot()) if coord is not None else None
+                    ),
+                    **extra_slot,
+                }
+            elif action == "mock_cache_has":
+                if cache_probe_fn is None:
+                    resp = {"ok": True, "supported": False, "present": None}
+                else:
+                    probe = cache_probe_fn(
+                        str(req.get("session_id", "")),
+                        str(req.get("query", "")),
+                        req.get("filters"),
+                    )
+                    resp = {"ok": True, "supported": True, **probe}
             elif action == "status":
                 resp = {
                     "ok": True,
                     "guard": guard.snapshot().to_redacted_dict(),
+                    "active_submission_id": guard.active_submission_id,
                     "barrier_entered_count": barrier.entered_count,
                     "barrier_cancelled_count": barrier.cancelled_count,
                     "events_count": len(event_log),
+                    "observed_events": list(event_log),
                 }
             else:
                 resp = {"ok": False, "error": f"unknown action {action!r}"}
@@ -519,12 +743,16 @@ def _render_server_child_script(
     api_key_env: str,
     model_device: str,
     mock_http_port: int | None,
+    run_dir: Path | None = None,
+    execution_id: str = "wpb1-exec",
+    manifest_digest: str = "",
 ) -> str:
     return f"""
 import asyncio
 import dataclasses
 import importlib
 import json
+import os
 from pathlib import Path
 import time
 import httpx
@@ -534,6 +762,8 @@ from atlasrag.domain.evidence import SourceAnchor
 from atlasrag.domain.observation import ObservationStage, ProductionObservation
 from atlasrag.domain.requests import UserTurnRequest
 from atlasrag.domain.results import FinalLocalCitation, FinalResponse, FinalWebCitation
+from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION
+from atlasrag.providers.reranker.bge import BGE_RERANKER_MODEL_ID, BGE_RERANKER_REVISION
 from atlasrag.providers.generation.deepseek import (
     DeepSeekGenerationProvider,
     DeepSeekQueryRewriteProvider,
@@ -543,6 +773,7 @@ from atlasrag.runtime.composition import ApplicationComposition
 from atlasrag.runtime.production import build_default_business
 from atlasrag.services.cache.session import QueryCacheStatus
 from atlasrag.application.retrieval import RetrievalExecution
+import atlasrag.server.app as _app_mod
 from atlasrag.server.config import ServerConfig
 from atlasrag.server.launcher import ServerLauncher
 from stage12.wpb_harness import (
@@ -551,15 +782,29 @@ from stage12.wpb_harness import (
     PreSendCancellationBarrier,
     create_non_retrying_deepseek_transport,
 )
-from stage12.wpb1_runner import start_guard_ipc_server
+from stage12.wpb_journal import DurableAcceptanceJournal
+from stage12.wpb1_runner import (
+    start_guard_ipc_server,
+    validate_effective_runtime_config,
+)
 
 ownership_module.canonical_lock_path = lambda: Path({str(lock_file)!r})
 ipc_file = Path({str(ipc_file)!r})
 diag_file = Path({str(diag_file)!r})
 mode = {mode!r}
+run_dir_raw = {str(run_dir) if run_dir is not None else ""!r}
+
+_orig_service_cls = _app_mod.ApplicationServerService
+_captured_service = {{}}
+
+class _AcceptanceProbeServerService(_orig_service_cls):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        _captured_service["service"] = self
+
+_app_mod.ApplicationServerService = _AcceptanceProbeServerService
 
 if mode == "live":
-    import os
     api_key_val = os.environ.get({api_key_env!r}, "").strip()
     assert api_key_val, "Missing live DEEPSEEK_API_KEY env var inside child runner"
     torch = importlib.import_module("torch")
@@ -591,7 +836,9 @@ if mode == "live":
             ),
         }}
     )
+    validate_effective_runtime_config(cfg, expected_device={model_device!r}, allow_mock_key=False)
     inner_transport = create_non_retrying_deepseek_transport(timeout_seconds=60.0)
+    forbidden_secrets = (api_key_val,)
 else:
     api_key_val = "mock-runner-dummy-key"
     from stage11.conftest import sample_runtime_config
@@ -611,6 +858,7 @@ else:
             ),
         }}
     )
+    validate_effective_runtime_config(cfg, expected_device="cpu", allow_mock_key=True)
 
     def _mock_deepseek_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
@@ -670,17 +918,58 @@ else:
         )
 
     inner_transport = httpx.MockTransport(_mock_deepseek_handler)
+    forbidden_secrets = ()
+
+journal = (
+    DurableAcceptanceJournal(
+        run_dir=Path(run_dir_raw),
+        execution_id={execution_id!r},
+        manifest_digest={manifest_digest!r},
+        mode=mode,
+        forbidden_secrets=forbidden_secrets,
+    )
+    if run_dir_raw
+    else None
+)
 
 guard = GuardedDeepSeekTransport(
     inner_transport,
     BudgetGuardConfig(),
     armed=False,
+    journal=journal,
+    require_active_submission=True,
+    strict_purpose_enforcement=True,
 )
 barrier = PreSendCancellationBarrier(guard)
 observed_events = []
+coordinator_ref = {{}}
+mock_cache_ref = {{}}
+
+def _session_probe(session_id: str) -> dict[str, object]:
+    svc = _captured_service.get("service")
+    if svc is None:
+        return {{}}
+    return {{
+        "supervisor_in_flight_queries": svc.supervisor.in_flight_queries,
+        "supervisor_in_flight_streams": svc.supervisor.in_flight_streams,
+        "session_in_flight": svc.sessions.in_flight(session_id) if session_id else None,
+        "active_sessions_count": svc.sessions.active_count(),
+    }}
+
+def _mock_cache_probe(session_id: str, query: str, filters: object) -> dict[str, object]:
+    cache = mock_cache_ref.get("cache")
+    if cache is None:
+        return {{"present": None}}
+    matched = [k for k in cache.keys() if k[0] == session_id and k[1] == query]
+    return {{"present": bool(matched), "key_count": len(matched)}}
 
 async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
     init_started = time.perf_counter()
+    validate_effective_runtime_config(
+        runtime_config,
+        expected_device=({model_device!r} if mode == "live" else "cpu"),
+        allow_mock_key=(mode != "live"),
+    )
     guarded_client = httpx.AsyncClient(
         timeout=60.0,
         transport=barrier,
@@ -706,8 +995,18 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
         guard=guard,
         barrier=barrier,
         event_log=observed_events,
+        coordinator_ref=coordinator_ref,
+        session_probe_fn=_session_probe,
+        cache_probe_fn=_mock_cache_probe if mode != "live" else None,
     )
-    startup_stats = {{"mode": mode}}
+    startup_stats = {{
+        "mode": mode,
+        "effective_runtime_spec": validate_effective_runtime_config(
+            runtime_config,
+            expected_device=({model_device!r} if mode == "live" else "cpu"),
+            allow_mock_key=(mode != "live"),
+        ),
+    }}
 
     async def _write_final_diag():
         diag_data = {{
@@ -738,9 +1037,15 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
             assert shared.reranker is not None
             raw_emb = getattr(shared.embedding, "_provider", shared.embedding)
             raw_rerank = getattr(shared.reranker, "_provider", shared.reranker)
+            assert raw_emb.identity.model_id == QWEN_MODEL_ID, raw_emb.identity
+            assert raw_emb.identity.model_revision == QWEN_REVISION, raw_emb.identity
+            assert raw_rerank.identity.model_id == BGE_RERANKER_MODEL_ID, raw_rerank.identity
+            assert raw_rerank.identity.model_revision == BGE_RERANKER_REVISION, raw_rerank.identity
             startup_stats.update({{
                 "embedding_class": type(raw_emb).__name__,
+                "embedding_identity": dataclasses.asdict(raw_emb.identity),
                 "reranker_class": type(raw_rerank).__name__,
+                "reranker_identity": dataclasses.asdict(raw_rerank.identity),
                 "cuda_device_name": str(torch.cuda.get_device_name(0)),
                 "torch_cuda_allocated_mib": round(torch.cuda.memory_allocated() / (1024 * 1024), 2),
                 "torch_cuda_reserved_mib": round(torch.cuda.memory_reserved() / (1024 * 1024), 2),
@@ -755,6 +1060,7 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
                 observer=tee_observer,
                 on_shutdown_settled=_cleanup_all,
             )
+            coordinator_ref["coordinator"] = coord
             return coord
         except Exception:
             await _cleanup_all()
@@ -781,6 +1087,7 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
         from datetime import UTC, datetime
 
         mock_cache = {{}}
+        mock_cache_ref["cache"] = mock_cache
         rewriter = DeepSeekQueryRewriteProvider(
             model_id="deepseek-flash",
             api_key=SecretStr(api_key_val),
@@ -940,7 +1247,9 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
         ownership = RuntimeOwnershipLock(Path({str(lock_file)!r}))
         ownership.acquire()
         deps = dataclasses.replace(deps, ownership=ownership, ownership_acquired=True)
-        return await ApplicationCoordinator.start(deps)
+        coord = await ApplicationCoordinator.start(deps)
+        coordinator_ref["coordinator"] = coord
+        return coord
 
 server_cfg = ServerConfig(
     host="127.0.0.1",
@@ -978,6 +1287,9 @@ def spawn_wpb1_server(
     port: int,
     api_key_env: str = "DEEPSEEK_API_KEY",
     model_device: str = "cuda",
+    run_dir: Path | None = None,
+    execution_id: str = "wpb1-exec",
+    manifest_digest: str = "",
 ) -> Iterator[subprocess.Popen[str]]:
     """Launch ServerLauncher subprocess with serialized guard + IPC control."""
     lock_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1001,6 +1313,9 @@ def spawn_wpb1_server(
         api_key_env=api_key_env,
         model_device=model_device,
         mock_http_port=None,
+        run_dir=run_dir,
+        execution_id=execution_id,
+        manifest_digest=manifest_digest,
     )
     env = dict(os.environ)
     env["PYTHONPATH"] = f"{REPO_ROOT / 'src'}:{REPO_ROOT / 'tests'}:{REPO_ROOT}" + (
@@ -1070,11 +1385,137 @@ def _apply_filters(page: Any, filters: dict[str, str] | None) -> None:
     )
 
 
+_SSE_CAPTURE_INIT_SCRIPT = r"""
+(() => {
+  if (window.__atlasragFetchTeeInstalled) return;
+  window.__atlasragFetchTeeInstalled = true;
+  window.__atlasragSseCaptures = [];
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : (input && input.url) || "";
+    const resp = await origFetch(input, init);
+    if (String(url).includes("/api/v1/query/stream") && resp && resp.body) {
+      const record = {
+        url: String(url),
+        http_status: resp.status,
+        content_type: resp.headers.get("content-type") || "",
+        events: [],
+        aborted: false,
+        stream_error: null,
+      };
+      window.__atlasragSseCaptures.push(record);
+      try {
+        const clone = resp.clone();
+        const reader = clone.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        (async () => {
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+              let idx;
+              while ((idx = buffer.indexOf("\n\n")) !== -1) {
+                const rawBlock = buffer.slice(0, idx);
+                buffer = buffer.slice(idx + 2);
+                let eventName = "message";
+                const dataLines = [];
+                for (const line of rawBlock.split("\n")) {
+                  if (line.startsWith("event:")) {
+                    eventName = line.slice(6).trim();
+                  } else if (line.startsWith("data:")) {
+                    dataLines.push(line.slice(5).trimStart());
+                  }
+                }
+                if (dataLines.length > 0) {
+                  const dataText = dataLines.join("\n");
+                  let parsedData = null;
+                  try {
+                    parsedData = JSON.parse(dataText);
+                  } catch {
+                    parsedData = dataText;
+                  }
+                  record.events.push({ event: eventName, data: parsedData });
+                }
+              }
+            }
+          } catch (err) {
+            if (err && err.name === "AbortError") {
+              record.aborted = true;
+            } else {
+              record.stream_error = String(err || "unknown");
+            }
+          }
+        })();
+      } catch (e) {
+        record.stream_error = String(e || "clone_failed");
+      }
+    }
+    return resp;
+  };
+})();
+"""
+
+
+def _extract_sse_summary(capture: dict[str, Any] | None) -> dict[str, Any]:
+    if capture is None:
+        return {
+            "http_status": None,
+            "aborted": False,
+            "accepted": None,
+            "progress": [],
+            "final": None,
+            "error": None,
+            "event_names": [],
+        }
+    events = capture.get("events") or []
+    accepted = next((e["data"] for e in events if e.get("event") == "accepted"), None)
+    progress = [e["data"] for e in events if e.get("event") == "progress"]
+    final = next((e["data"] for e in events if e.get("event") == "final"), None)
+    error_ev = next((e["data"] for e in events if e.get("event") == "error"), None)
+    return {
+        "http_status": capture.get("http_status"),
+        "aborted": bool(capture.get("aborted")),
+        "stream_error": capture.get("stream_error"),
+        "event_names": [e.get("event") for e in events],
+        "accepted": accepted,
+        "progress": progress,
+        "final": final,
+        "error": error_ev,
+    }
+
+
+def _verify_canonical_local_citations(
+    final_payload: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    assert isinstance(final_payload, dict), (
+        f"Missing SSE final payload: {final_payload}"
+    )
+    resp = final_payload.get("response") or {}
+    cites = resp.get("citations") or []
+    return [c for c in cites if isinstance(c, dict) and c.get("source_kind") == "LOCAL"]
+
+
+def _verify_canonical_web_citations(
+    final_payload: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    assert isinstance(final_payload, dict), (
+        f"Missing SSE final payload: {final_payload}"
+    )
+    resp = final_payload.get("response") or {}
+    cites = resp.get("citations") or []
+    return [c for c in cites if isinstance(c, dict) and c.get("source_kind") == "WEB"]
+
+
 def execute_registered_submissions_in_chromium(
     *,
     base_url: str,
     ipc: GuardIpcClient,
     screenshot_dir: Path | None = None,
+    journal: DurableAcceptanceJournal | None = None,
+    cache_absence_check: Callable[[str, Any], dict[str, Any]] | None = None,
+    fail_after_submission_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute the exact 8 registered browser submissions (Sub-1..Sub-8) in Chromium."""
     sync_playwright = importlib.import_module("playwright.sync_api").sync_playwright
@@ -1096,6 +1537,43 @@ def execute_registered_submissions_in_chromium(
         )
         page.on("request", lambda req: network_urls.append(req.url))
 
+    def _read_latest_sse(page: Any, expected_count: int) -> dict[str, Any] | None:
+        captures = page.evaluate("() => window.__atlasragSseCaptures || []")
+        if len(captures) >= expected_count:
+            return dict(captures[-1])
+        return None
+
+    def _persist_scenario_outcome(
+        rec: dict[str, Any], *, err_msg: str | None = None
+    ) -> None:
+        if journal is None:
+            return
+        journal.record_scenario_completed(
+            {
+                "submission_id": rec["submission_id"],
+                "session_id": rec.get("session_id"),
+                "status": "PASSED" if rec.get("assertions_passed") else "FAILED",
+                "assertions_passed": bool(rec.get("assertions_passed")),
+                "trace_id": rec.get("trace_id"),
+                "cache_status": rec.get("cache_status"),
+                "runtime_state": rec.get("runtime_state"),
+                "local_citations": rec.get("local_citations", []),
+                "canonical_local_citations": rec.get("canonical_local_citations", []),
+                "web_citations": rec.get("web_citations", []),
+                "canonical_web_citations": rec.get("canonical_web_citations", []),
+                "raw_sse_summary": rec.get("raw_sse_summary"),
+                "admission_uuids": [
+                    e.get("admission_uuid")
+                    for e in rec.get("new_ledger_entries", [])
+                    if e.get("admission_uuid")
+                ],
+                "attempt_delta": rec.get("attempt_delta", 0),
+                "screenshot_path": rec.get("screenshot_path"),
+                "error": err_msg,
+            },
+            flush_report=True,
+        )
+
     def _run_normal_submission(
         page: Any,
         spec: Any,
@@ -1104,27 +1582,53 @@ def execute_registered_submissions_in_chromium(
         shot_name: str,
         prev_trace_id: str | None = None,
     ) -> tuple[dict[str, Any], str]:
+        if journal is not None:
+            journal.record_scenario_started(
+                submission_id=spec.submission_id,
+                session_id=session_id,
+                session_label=spec.session_label,
+                expected_cache=spec.expected_cache,
+            )
         before_guard = ipc.call("status")["guard"]
         attempts_before = int(before_guard["admitted_attempts"])
         tokens_before = int(before_guard["total_tokens"])
         cost_before = Decimal(str(before_guard["estimated_cost_usd"]))
+        prior_sse_count = len(page.evaluate("() => window.__atlasragSseCaptures || []"))
 
-        _apply_filters(page, spec.filters)
-        page.fill("#query-input", spec.query)
-        t0 = time.perf_counter()
-        page.click("#submit-btn")
-        if prev_trace_id is not None:
+        ipc.call("begin_submission", submission_id=spec.submission_id)
+        try:
+            _apply_filters(page, spec.filters)
+            page.fill("#query-input", spec.query)
+            t0 = time.perf_counter()
+            page.click("#submit-btn")
+            if prev_trace_id is not None:
+                page.wait_for_function(
+                    f"() => document.getElementById('trace-id-display').textContent !== {prev_trace_id!r} "
+                    "&& document.getElementById('query-state-badge').textContent === 'Completed'",
+                    timeout=90_000,
+                )
+            else:
+                page.wait_for_function(
+                    "() => document.getElementById('query-state-badge').textContent === 'Completed'",
+                    timeout=90_000,
+                )
+            # Allow SSE clone reader microtask to record terminal event
             page.wait_for_function(
-                f"() => document.getElementById('trace-id-display').textContent !== {prev_trace_id!r} "
-                "&& document.getElementById('query-state-badge').textContent === 'Completed'",
-                timeout=90_000,
+                f"() => ((window.__atlasragSseCaptures || []).length > {prior_sse_count}) "
+                "&& ((window.__atlasragSseCaptures || []).at(-1)?.events || []).some(e => e.event === 'final')",
+                timeout=10_000,
             )
-        else:
-            page.wait_for_function(
-                "() => document.getElementById('query-state-badge').textContent === 'Completed'",
-                timeout=90_000,
-            )
-        elapsed = round(time.perf_counter() - t0, 3)
+            elapsed = round(time.perf_counter() - t0, 3)
+        finally:
+            ipc.call("end_submission", submission_id=spec.submission_id)
+
+        raw_capture = _read_latest_sse(page, prior_sse_count + 1)
+        sse_summary = _extract_sse_summary(raw_capture)
+        final_sse = sse_summary.get("final")
+        canonical_local = (
+            _verify_canonical_local_citations(final_sse) if final_sse else []
+        )
+        canonical_web = _verify_canonical_web_citations(final_sse) if final_sse else []
 
         trace_id = (page.locator("#trace-id-display").text_content() or "").strip()
         cache_status = (
@@ -1172,8 +1676,11 @@ def execute_registered_submissions_in_chromium(
             "cache_status": cache_status,
             "answer_text": answer_text,
             "local_citations": local_items,
+            "canonical_local_citations": canonical_local,
             "web_citations": web_items,
+            "canonical_web_citations": canonical_web,
             "web_links": web_links,
+            "raw_sse_summary": sse_summary,
             "elapsed_seconds": elapsed,
             "attempts_before": attempts_before,
             "attempts_after": attempts_after,
@@ -1190,10 +1697,22 @@ def execute_registered_submissions_in_chromium(
         }
         return rec, trace_id
 
+    def _check_cache_absent_or_present(session_id: str, spec: Any) -> dict[str, Any]:
+        if cache_absence_check is not None:
+            return cache_absence_check(session_id, spec)
+        probe = ipc.call(
+            "mock_cache_has",
+            session_id=session_id,
+            query=spec.query,
+            filters=spec.filters,
+        )
+        return dict(probe)
+
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         browser_version = browser.version
         context = browser.new_context()
+        context.add_init_script(_SSE_CAPTURE_INIT_SCRIPT)
         try:
             # --- Page A / Session A ---
             page_a = context.new_page()
@@ -1216,14 +1735,42 @@ def execute_registered_submissions_in_chromium(
                 shot_name="01_sub1_filtered_local_miss",
             )
             submissions_evidence.append(r1)
-            assert not r1["usage_unknown"] and not r1["guard_halted"], r1
-            assert r1["cache_status"] == "MISS", r1
-            assert (
-                "9443" in r1["answer_text"] and "Sunday 02:00 UTC" in r1["answer_text"]
-            ), r1
-            assert any("01_helios_overview.md" in c for c in r1["local_citations"]), r1
-            assert r1["attempt_delta"] >= 1, r1
-            r1["assertions_passed"] = True
+            try:
+                assert not r1["usage_unknown"] and not r1["guard_halted"], r1
+                assert r1["cache_status"] == "MISS", r1
+                assert r1["raw_sse_summary"]["accepted"]["trace_id"] == trace_1, r1
+                assert r1["raw_sse_summary"]["final"]["cache_status"] == "MISS", r1
+                assert (
+                    "9443" in r1["answer_text"]
+                    and "Sunday 02:00 UTC" in r1["answer_text"]
+                ), r1
+                assert any(
+                    "01_helios_overview.md" in c for c in r1["local_citations"]
+                ), r1
+                helios_canon_1 = [
+                    c
+                    for c in r1["canonical_local_citations"]
+                    if c.get("file_name") == "01_helios_overview.md"
+                ]
+                assert helios_canon_1, r1
+                assert any(
+                    isinstance(c.get("source_anchor"), dict)
+                    and c["source_anchor"].get("heading")
+                    for c in helios_canon_1
+                ), helios_canon_1
+                assert any("Telemetry & Ports" in c for c in r1["local_citations"]), r1
+                assert r1["attempt_delta"] >= 1, r1
+                assert all(
+                    e.get("request_purpose") in {"QUERY_REWRITE", "ANSWER_GENERATION"}
+                    for e in r1["new_ledger_entries"]
+                ), r1
+                r1["assertions_passed"] = True
+            except Exception as exc:
+                _persist_scenario_outcome(r1, err_msg=f"{type(exc).__name__}: {exc}")
+                raise
+            _persist_scenario_outcome(r1)
+            if fail_after_submission_id == "Sub-1":
+                raise RuntimeError("Injected fault after Sub-1 settlement")
 
             # Sub-2: Cross-Document RAG (MISS, .md + .txt with no fabricated source anchor on .txt)
             sub2_spec = WPB_REGISTERED_SUBMISSIONS[1]
@@ -1235,21 +1782,39 @@ def execute_registered_submissions_in_chromium(
                 prev_trace_id=trace_1,
             )
             submissions_evidence.append(r2)
-            assert not r2["usage_unknown"] and not r2["guard_halted"], r2
-            assert r2["cache_status"] == "MISS", r2
-            for expected_fact in ("9443", "12 seconds", "18 seconds"):
-                assert expected_fact in r2["answer_text"], r2
-            assert any("01_helios_overview.md" in c for c in r2["local_citations"]), r2
-            assert any(
-                "03_aurora_scheduler_notes.txt" in c for c in r2["local_citations"]
-            ), r2
-            for item_text in r2["local_citations"]:
-                if "03_aurora_scheduler_notes.txt" in item_text:
-                    assert "Page " not in item_text and "Heading:" not in item_text, (
-                        item_text
-                    )
-            assert r2["attempt_delta"] >= 1, r2
-            r2["assertions_passed"] = True
+            try:
+                assert not r2["usage_unknown"] and not r2["guard_halted"], r2
+                assert r2["cache_status"] == "MISS", r2
+                assert r2["raw_sse_summary"]["final"]["cache_status"] == "MISS", r2
+                for expected_fact in ("9443", "12 seconds", "18 seconds"):
+                    assert expected_fact in r2["answer_text"], r2
+                assert any(
+                    "01_helios_overview.md" in c for c in r2["local_citations"]
+                ), r2
+                assert any(
+                    "03_aurora_scheduler_notes.txt" in c for c in r2["local_citations"]
+                ), r2
+                txt_canon = [
+                    c
+                    for c in r2["canonical_local_citations"]
+                    if c.get("file_name") == "03_aurora_scheduler_notes.txt"
+                ]
+                assert txt_canon and all(
+                    c.get("source_anchor") is None for c in txt_canon
+                ), txt_canon
+                for item_text in r2["local_citations"]:
+                    if "03_aurora_scheduler_notes.txt" in item_text:
+                        assert (
+                            "Page " not in item_text and "Heading:" not in item_text
+                        ), item_text
+                assert r2["attempt_delta"] >= 1, r2
+                r2["assertions_passed"] = True
+            except Exception as exc:
+                _persist_scenario_outcome(r2, err_msg=f"{type(exc).__name__}: {exc}")
+                raise
+            _persist_scenario_outcome(r2)
+            if fail_after_submission_id == "Sub-2":
+                raise RuntimeError("Injected fault after Sub-2 settlement")
 
             # Sub-3: Same-Session Cache HIT (Session A)
             sub3_spec = WPB_REGISTERED_SUBMISSIONS[2]
@@ -1261,14 +1826,52 @@ def execute_registered_submissions_in_chromium(
                 prev_trace_id=trace_2,
             )
             submissions_evidence.append(r3)
-            assert r3["cache_status"] == "HIT", r3
-            assert r3["trace_id"] and r3["trace_id"] != trace_1, r3
-            assert r3["attempt_delta"] == 0, r3
-            assert all(
-                "DENSE" not in s and "ANSWER" not in s for s in r3["progress_stages"]
-            ), r3
-            assert "9443" in r3["answer_text"], r3
-            r3["assertions_passed"] = True
+            try:
+                assert r3["cache_status"] == "HIT", r3
+                assert r3["raw_sse_summary"]["final"]["cache_status"] == "HIT", r3
+                assert r3["trace_id"] and r3["trace_id"] != trace_1, r3
+                assert r3["attempt_delta"] == 0, r3
+                assert r3["new_ledger_entries"] == [], r3
+                assert r3["answer_text"] == r1["answer_text"], (
+                    r3["answer_text"],
+                    r1["answer_text"],
+                )
+                assert (
+                    r3["canonical_local_citations"] == r1["canonical_local_citations"]
+                ), (
+                    r3["canonical_local_citations"],
+                    r1["canonical_local_citations"],
+                )
+                assert not any(
+                    ev.get("stage")
+                    in {
+                        "DENSE",
+                        "BM25",
+                        "RERANKER",
+                        "QUERY_CONSTRUCTION",
+                        "ROUTING",
+                        "WEB",
+                        "ANSWER",
+                    }
+                    for ev in r3["raw_sse_summary"]["progress"]
+                ), r3["raw_sse_summary"]["progress"]
+                assert all(
+                    tag not in s
+                    for s in r3["progress_stages"]
+                    for tag in (
+                        "DENSE",
+                        "BM25",
+                        "RERANKER",
+                        "QUERY_CONSTRUCTION",
+                        "ROUTING",
+                        "ANSWER",
+                    )
+                ), r3["progress_stages"]
+                r3["assertions_passed"] = True
+            except Exception as exc:
+                _persist_scenario_outcome(r3, err_msg=f"{type(exc).__name__}: {exc}")
+                raise
+            _persist_scenario_outcome(r3)
 
             # --- Page B / Independent Session B ---
             page_b = context.new_page()
@@ -1292,11 +1895,28 @@ def execute_registered_submissions_in_chromium(
                 shot_name="04_sub4_session_b_miss",
             )
             submissions_evidence.append(r4)
-            assert not r4["usage_unknown"] and not r4["guard_halted"], r4
-            assert r4["cache_status"] == "MISS", r4
-            assert r4["attempt_delta"] >= 1, r4
-            assert "9443" in r4["answer_text"], r4
-            r4["assertions_passed"] = True
+            try:
+                assert not r4["usage_unknown"] and not r4["guard_halted"], r4
+                assert r4["cache_status"] == "MISS", r4
+                assert r4["raw_sse_summary"]["final"]["cache_status"] == "MISS", r4
+                assert r4["attempt_delta"] >= 1, r4
+                assert (
+                    "9443" in r4["answer_text"]
+                    and "Sunday 02:00 UTC" in r4["answer_text"]
+                ), r4
+                assert any(
+                    "01_helios_overview.md" in c for c in r4["local_citations"]
+                ), r4
+                assert any(
+                    c.get("file_name") == "01_helios_overview.md"
+                    and c.get("source_anchor")
+                    for c in r4["canonical_local_citations"]
+                ), r4["canonical_local_citations"]
+                r4["assertions_passed"] = True
+            except Exception as exc:
+                _persist_scenario_outcome(r4, err_msg=f"{type(exc).__name__}: {exc}")
+                raise
+            _persist_scenario_outcome(r4)
 
             # Sub-5: Second Session B HIT
             sub5_spec = WPB_REGISTERED_SUBMISSIONS[4]
@@ -1308,10 +1928,40 @@ def execute_registered_submissions_in_chromium(
                 prev_trace_id=trace_4,
             )
             submissions_evidence.append(r5)
-            assert r5["cache_status"] == "HIT", r5
-            assert r5["trace_id"] != trace_4, r5
-            assert r5["attempt_delta"] == 0, r5
-            r5["assertions_passed"] = True
+            try:
+                assert r5["cache_status"] == "HIT", r5
+                assert r5["raw_sse_summary"]["final"]["cache_status"] == "HIT", r5
+                assert r5["trace_id"] != trace_4, r5
+                assert r5["attempt_delta"] == 0, r5
+                assert r5["new_ledger_entries"] == [], r5
+                assert r5["answer_text"] == r4["answer_text"], (
+                    r5["answer_text"],
+                    r4["answer_text"],
+                )
+                assert (
+                    r5["canonical_local_citations"] == r4["canonical_local_citations"]
+                ), (
+                    r5["canonical_local_citations"],
+                    r4["canonical_local_citations"],
+                )
+                assert not any(
+                    ev.get("stage")
+                    in {
+                        "DENSE",
+                        "BM25",
+                        "RERANKER",
+                        "QUERY_CONSTRUCTION",
+                        "ROUTING",
+                        "WEB",
+                        "ANSWER",
+                    }
+                    for ev in r5["raw_sse_summary"]["progress"]
+                ), r5["raw_sse_summary"]["progress"]
+                r5["assertions_passed"] = True
+            except Exception as exc:
+                _persist_scenario_outcome(r5, err_msg=f"{type(exc).__name__}: {exc}")
+                raise
+            _persist_scenario_outcome(r5)
 
             # Sub-6: Real Web Fallback (RFC 6585 -> 429 + Web citation, uncached)
             sub6_spec = WPB_REGISTERED_SUBMISSIONS[5]
@@ -1323,57 +1973,112 @@ def execute_registered_submissions_in_chromium(
                 prev_trace_id=trace_5,
             )
             submissions_evidence.append(r6)
-            assert not r6["usage_unknown"] and not r6["guard_halted"], r6
-            assert r6["cache_status"] in {"BYPASSED", "MISS"}, r6
-            assert "429" in r6["answer_text"], r6
-            assert len(r6["web_links"]) >= 1, r6
-            for link in r6["web_links"]:
-                href = str(link.get("href") or "")
-                assert href.startswith(("https://", "http://")), link
-                assert link.get("rel") == "noopener noreferrer", link
-            assert r6["attempt_delta"] >= 1, r6
-            r6["assertions_passed"] = True
+            try:
+                assert not r6["usage_unknown"] and not r6["guard_halted"], r6
+                assert r6["cache_status"] == "BYPASSED", r6
+                assert r6["raw_sse_summary"]["final"]["cache_status"] == "BYPASSED", r6
+                sse_prog_6 = r6["raw_sse_summary"]["progress"]
+                ipc_obs_6 = [
+                    ev
+                    for ev in ipc.call("status").get("observed_events", [])
+                    if ev.get("invocation_id") == trace_6
+                ]
+                has_routing_web = any(
+                    ev.get("stage") == "ROUTING" and ev.get("status") == "WEB"
+                    for ev in [*sse_prog_6, *ipc_obs_6]
+                )
+                assert has_routing_web, (sse_prog_6, ipc_obs_6)
+                assert "429" in r6["answer_text"], r6
+                assert (
+                    len(r6["web_links"]) >= 1
+                    and len(r6["canonical_web_citations"]) >= 1
+                ), r6
+                for link in r6["web_links"]:
+                    href = str(link.get("href") or "")
+                    assert href.startswith(("https://", "http://")), link
+                    assert link.get("rel") == "noopener noreferrer", link
+                assert r6["attempt_delta"] >= 1, r6
+                assert all(
+                    e.get("request_purpose") in {"QUERY_REWRITE", "ANSWER_GENERATION"}
+                    for e in r6["new_ledger_entries"]
+                ), r6
+                web_cache_probe = _check_cache_absent_or_present(session_b, sub6_spec)
+                r6["cache_exclusion_probe"] = web_cache_probe
+                assert web_cache_probe.get("present") is False, web_cache_probe
+                r6["assertions_passed"] = True
+            except Exception as exc:
+                _persist_scenario_outcome(r6, err_msg=f"{type(exc).__name__}: {exc}")
+                raise
+            _persist_scenario_outcome(r6)
 
             # Sub-7: Real Browser Cancellation with PreSendCancellationBarrier (0 DeepSeek calls)
             sub7_spec = WPB_REGISTERED_SUBMISSIONS[6]
+            if journal is not None:
+                journal.record_scenario_started(
+                    submission_id=sub7_spec.submission_id,
+                    session_id=session_b,
+                    session_label=sub7_spec.session_label,
+                    expected_cache=sub7_spec.expected_cache,
+                )
             before_7 = ipc.call("status")
             attempts_before_7 = int(before_7["guard"]["admitted_attempts"])
+            prior_sse_count_7 = len(
+                page_b.evaluate("() => window.__atlasragSseCaptures || []")
+            )
+            ipc.call("begin_submission", submission_id=sub7_spec.submission_id)
             ipc.call("arm_barrier")
-            _apply_filters(page_b, sub7_spec.filters)
-            page_b.fill("#query-input", sub7_spec.query)
-            t7_0 = time.perf_counter()
-            page_b.click("#submit-btn")
-            page_b.wait_for_function(
-                f"() => document.getElementById('trace-id-display').textContent !== {trace_6!r} "
-                "&& document.getElementById('query-state-badge').textContent === 'Query in progress'",
-                timeout=30_000,
-            )
-            barrier_resp = ipc.call("wait_barrier_arrived")
-            assert barrier_resp["arrived"] is True
-            trace_7 = (page_b.locator("#trace-id-display").text_content() or "").strip()
-            page_b.click("#cancel-btn")
-            page_b.wait_for_function(
-                "() => document.getElementById('query-state-badge').textContent === 'Cancelled'",
-                timeout=10_000,
-            )
-            t7_elapsed = round(time.perf_counter() - t7_0, 3)
+            try:
+                _apply_filters(page_b, sub7_spec.filters)
+                page_b.fill("#query-input", sub7_spec.query)
+                t7_0 = time.perf_counter()
+                page_b.click("#submit-btn")
+                page_b.wait_for_function(
+                    f"() => {{ const t = (document.getElementById('trace-id-display').textContent || '').trim(); "
+                    f"return Boolean(t) && t !== '—' && t !== {trace_6!r} "
+                    "&& document.getElementById('query-state-badge').textContent === 'Query in progress'; }",
+                    timeout=30_000,
+                )
+                barrier_resp = ipc.call("wait_barrier_arrived")
+                assert barrier_resp["arrived"] is True
+                trace_7 = (
+                    page_b.locator("#trace-id-display").text_content() or ""
+                ).strip()
+                page_b.click("#cancel-btn")
+                page_b.wait_for_function(
+                    "() => document.getElementById('query-state-badge').textContent === 'Cancelled'",
+                    timeout=10_000,
+                )
+                t7_elapsed = round(time.perf_counter() - t7_0, 3)
+            finally:
+                ipc.call("end_submission", submission_id=sub7_spec.submission_id)
             shot7 = _save_shot(page_b, screenshot_dir, "07_sub7_browser_cancelled")
 
-            # Wait for authoritative server-side cancellation settlement (active_queries == 0)
+            # Wait for authoritative server-side cancellation settlement (gate, tasks, supervisor, session slot)
             status_deadline = time.monotonic() + 10.0
             active_queries = -1
+            probe_7: dict[str, Any] = {}
             with httpx.Client(
                 base_url=base_url, trust_env=False, timeout=5.0
             ) as poll_cli:
                 while time.monotonic() < status_deadline:
                     st = poll_cli.get("/api/v1/status").json()
                     active_queries = int(st["active_queries"])
-                    if active_queries == 0:
+                    probe_7 = ipc.call("settlement_probe", session_id=session_b)
+                    if (
+                        active_queries == 0
+                        and probe_7.get("gate_active_queries") == 0
+                        and probe_7.get("in_flight_tasks_count") == 0
+                        and probe_7.get("supervisor_in_flight_queries") == 0
+                        and probe_7.get("session_in_flight") in {0, None}
+                    ):
                         break
                     time.sleep(0.05)
 
             after_7 = ipc.call("status")
             guard_7 = after_7["guard"]
+            raw_capture_7 = _read_latest_sse(page_b, prior_sse_count_7 + 1)
+            sse_summary_7 = _extract_sse_summary(raw_capture_7)
+            cancel_cache_probe = _check_cache_absent_or_present(session_b, sub7_spec)
             r7: dict[str, Any] = {
                 "submission_id": sub7_spec.submission_id,
                 "query": sub7_spec.query,
@@ -1392,7 +2097,13 @@ def execute_registered_submissions_in_chromium(
                 "answer_text": (
                     page_b.locator("#answer-body").text_content() or ""
                 ).strip(),
+                "local_citations": [],
+                "web_citations": [],
+                "new_ledger_entries": [],
+                "raw_sse_summary": sse_summary_7,
                 "active_queries_settled": active_queries,
+                "settlement_probe": probe_7,
+                "cache_absence_probe": cancel_cache_probe,
                 "barrier_entered_count": after_7["barrier_entered_count"],
                 "barrier_cancelled_count": after_7["barrier_cancelled_count"],
                 "elapsed_seconds": t7_elapsed,
@@ -1405,20 +2116,38 @@ def execute_registered_submissions_in_chromium(
                 "assertions_passed": False,
             }
             submissions_evidence.append(r7)
-            assert r7["runtime_state"] == "Cancelled", r7
-            assert "not confirmed settled" in r7["banner_text"], r7
-            assert r7["answer_text"] in {
-                "",
-                "Submit a question to view the reviewed answer.",
-            }, r7
-            assert (
-                "14 days" not in r7["answer_text"] and "BLAKE3" not in r7["answer_text"]
-            ), r7
-            assert active_queries == 0, r7
-            assert r7["attempt_delta"] == 0, r7
-            assert not r7["guard_halted"] and not r7["usage_unknown"], r7
-            assert after_7["barrier_entered_count"] == 1, after_7
-            r7["assertions_passed"] = True
+            try:
+                assert r7["runtime_state"] == "Cancelled", r7
+                assert "not confirmed settled" in r7["banner_text"], r7
+                assert (
+                    sse_summary_7["accepted"] is not None
+                    and sse_summary_7["accepted"]["trace_id"] == trace_7
+                ), (sse_summary_7, trace_7)
+                assert sse_summary_7["final"] is None, sse_summary_7
+                assert r7["answer_text"] in {
+                    "",
+                    "Submit a question to view the reviewed answer.",
+                }, r7
+                assert (
+                    "14 days" not in r7["answer_text"]
+                    and "BLAKE3" not in r7["answer_text"]
+                ), r7
+                assert active_queries == 0, r7
+                assert probe_7.get("gate_active_queries") == 0, probe_7
+                assert probe_7.get("in_flight_tasks_count") == 0, probe_7
+                assert probe_7.get("supervisor_in_flight_queries") == 0, probe_7
+                assert probe_7.get("supervisor_in_flight_streams") == 0, probe_7
+                assert probe_7.get("session_in_flight") == 0, probe_7
+                assert cancel_cache_probe.get("present") is False, cancel_cache_probe
+                assert r7["attempt_delta"] == 0, r7
+                assert not r7["guard_halted"] and not r7["usage_unknown"], r7
+                assert after_7["barrier_entered_count"] == 1, after_7
+                assert after_7["barrier_cancelled_count"] == 1, after_7
+                r7["assertions_passed"] = True
+            except Exception as exc:
+                _persist_scenario_outcome(r7, err_msg=f"{type(exc).__name__}: {exc}")
+                raise
+            _persist_scenario_outcome(r7)
 
             # Sub-8: Post-Cancel Recovery (MISS)
             sub8_spec = WPB_REGISTERED_SUBMISSIONS[7]
@@ -1430,15 +2159,26 @@ def execute_registered_submissions_in_chromium(
                 prev_trace_id=trace_7,
             )
             submissions_evidence.append(r8)
-            assert not r8["usage_unknown"] and not r8["guard_halted"], r8
-            assert r8["cache_status"] == "MISS", r8
-            for fact in ("450 seconds", "256 KiB", "X-Helios-Bypass: 1"):
-                assert fact in r8["answer_text"], r8
-            assert any(
-                "02_helios_cache_policy.md" in c for c in r8["local_citations"]
-            ), r8
-            assert r8["attempt_delta"] >= 1, r8
-            r8["assertions_passed"] = True
+            try:
+                assert not r8["usage_unknown"] and not r8["guard_halted"], r8
+                assert r8["cache_status"] == "MISS", r8
+                assert r8["raw_sse_summary"]["final"]["cache_status"] == "MISS", r8
+                for fact in ("450 seconds", "256 KiB", "X-Helios-Bypass: 1"):
+                    assert fact in r8["answer_text"], r8
+                assert any(
+                    "02_helios_cache_policy.md" in c for c in r8["local_citations"]
+                ), r8
+                assert any(
+                    c.get("file_name") == "02_helios_cache_policy.md"
+                    and c.get("source_anchor")
+                    for c in r8["canonical_local_citations"]
+                ), r8["canonical_local_citations"]
+                assert r8["attempt_delta"] >= 1, r8
+                r8["assertions_passed"] = True
+            except Exception as exc:
+                _persist_scenario_outcome(r8, err_msg=f"{type(exc).__name__}: {exc}")
+                raise
+            _persist_scenario_outcome(r8)
 
             assert not any("/api/v1/control" in u for u in network_urls)
             assert console_errors == [], console_errors

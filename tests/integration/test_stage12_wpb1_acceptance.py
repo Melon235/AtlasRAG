@@ -15,25 +15,31 @@ from typing import Any
 import anyio
 import httpx
 import pytest
+from pydantic import SecretStr
+from redis import Redis
 from stage12.wpb1_runner import (
-    OWNER_APPROVAL_REFERENCE,
+    EXPECTED_CHUNK_COUNTS,
     GuardIpcClient,
     _unused_port,
     build_frozen_manifest,
     claim_one_shot_execution,
     execute_registered_submissions_in_chromium,
+    parse_live_execution_env,
     spawn_wpb1_server,
     verify_manifest_and_authorization,
 )
 from stage12.wpb_harness import (
     WPB_CORPUS_TOTAL_BYTES,
-    RealExecutionAuthorization,
     materialize_synthetic_corpus,
 )
+from stage12.wpb_journal import DurableAcceptanceJournal, default_live_runs_dir
 
 import atlasrag.runtime.ownership as ownership_module
+from atlasrag.application.hashing import request_hash
 from atlasrag.cli.main import EXIT_OK
 from atlasrag.cli.main import main as cli_main
+from atlasrag.domain.requests import QueryFilters, UserTurnRequest
+from atlasrag.providers.cache.keys import query_cache_key
 from atlasrag.repositories.postgres.pool import PostgresPool
 from atlasrag.repositories.postgres.records import IngestionStatus
 from atlasrag.repositories.postgres.uow import PostgresUnitOfWork
@@ -43,6 +49,7 @@ from atlasrag.server.auth import (
     server_discovery_path,
 )
 from integration.stage10_helpers import (
+    build_stage10_runtime_config,
     parse_stage10_endpoints,
     stage10_isolation_guard,
     verify_stage10_service_ownership,
@@ -126,66 +133,15 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
     """Fail-closed frozen-manifest WP-B1 acceptance across Qwen, BGE, DeepSeek, SearXNG, & Chromium."""
     _require_wpb1_live()
 
-    # 1. Fail-closed owner authorization + frozen manifest + one-shot claim BEFORE any network client
-    qualified_commit = os.environ.get("ATLASRAG_WPB1_QUALIFIED_COMMIT", "").strip()
-    if not qualified_commit:
-        qualified_commit = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
+    # 1. Fail-closed owner authorization + effective runtime validation + frozen manifest
+    auth = parse_live_execution_env(os.environ)
 
-    auth = RealExecutionAuthorization(
-        approved=os.environ.get("ATLASRAG_WPB1_APPROVED") == "1",
-        approval_reference=os.environ.get(
-            "ATLASRAG_WPB1_APPROVAL_REFERENCE", OWNER_APPROVAL_REFERENCE
-        ),
-        pricing_confirmed_at_utc=os.environ.get(
-            "ATLASRAG_WPB1_PRICING_CONFIRMED_AT", ""
-        ),
-        allow_paid_deepseek=os.environ.get("ATLASRAG_WPB1_ALLOW_PAID_DEEPSEEK") == "1",
-        web_evidence_strategy="sanitized-content",
-        api_key=os.environ.get("DEEPSEEK_API_KEY", ""),
-    )
-    manifest = build_frozen_manifest(
-        qualified_commit=qualified_commit,
-        owner_approval_reference=OWNER_APPROVAL_REFERENCE,
-        model_device="cuda",
-        offline_qualification_evidence={
-            "wpb_guard_tests_passed": 39,
-            "stage7_tests_passed": 50,
-            "wpb0_commit": "c86acc5c25415baaf7df61284443d3bb13ada344",
-        },
-    )
-    exec_id, manifest_digest = verify_manifest_and_authorization(
-        manifest=manifest,
-        auth=auth,
-        expected_manifest_digest=os.environ.get(
-            "ATLASRAG_WPB1_EXPECTED_MANIFEST_DIGEST"
-        )
-        or None,
-        require_clean_git_tree=True,
-        repo_root=REPO_ROOT,
-    )
-
-    claim_dir = Path(
-        os.environ.get("ATLASRAG_WPB1_CLAIM_DIR", str(tmp_path / "claims"))
-    )
-    claim_paths = claim_one_shot_execution(
-        claim_dir=claim_dir,
-        execution_id=exec_id,
-        manifest_digest=manifest_digest,
-    )
-
-    # 2. Isolated infra, preflight VRAM/RAM, and synthetic 4-file corpus verification
     _, (redis_host, redis_port), (milvus_host, milvus_port) = parse_stage10_endpoints()
     env_file = Path(os.environ["ATLASRAG_STAGE10B_ENV_FILE"])
     searxng_url = parse_env_file(env_file)["ATLASRAG_SEARXNG_URL"].rstrip("/")
 
     baseline_vram = _sample_vram_mib()
     baseline_ram = _sample_ram_mib()
-
     knowledge_dir = tmp_path / "kb"
     digests = materialize_synthetic_corpus(knowledge_dir)
     assert len(digests) == 4
@@ -194,199 +150,374 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
         == WPB_CORPUS_TOTAL_BYTES
     )
 
+    base_cfg = build_stage10_runtime_config(
+        postgres_dsn=postgres_dsn,
+        knowledge_directory=knowledge_dir,
+        redis_host=redis_host,
+        redis_port=redis_port,
+        milvus_host=milvus_host,
+        milvus_port=milvus_port,
+        model_device="cuda",
+    )
+    effective_cfg = base_cfg.model_copy(
+        update={
+            "infrastructure": base_cfg.infrastructure.model_copy(
+                update={"searxng_url": searxng_url}
+            ),
+            "models": base_cfg.models.model_copy(
+                update={
+                    "query_model_id": "deepseek-flash",
+                    "generation_model_id": "deepseek-flash",
+                    "deepseek_api_key": SecretStr(auth.api_key),
+                }
+            ),
+            "answer": base_cfg.answer.model_copy(
+                update={"web_evidence_strategy": "sanitized-content"}
+            ),
+        }
+    )
+
+    manifest = build_frozen_manifest(
+        qualified_commit=auth.qualified_commit,
+        model_device="cuda",
+        runtime_config=effective_cfg,
+        allow_mock_key=False,
+        repo_root=REPO_ROOT,
+    )
+    exec_id, manifest_digest = verify_manifest_and_authorization(
+        manifest=manifest,
+        auth=auth,
+        mode="live",
+        expected_manifest_digest=auth.expected_manifest_digest,
+        runtime_config=effective_cfg,
+        require_clean_git_tree=True,
+        repo_root=REPO_ROOT,
+    )
+
+    # 2. Durable cross-invocation one-shot claim (never inside tmp_path)
+    claim_paths = claim_one_shot_execution(
+        mode="live",
+        claim_dir=None,
+        execution_id=exec_id,
+        manifest_digest=manifest_digest,
+        qualified_commit=auth.qualified_commit,
+        auth=auth,
+        environ=os.environ,
+    )
+
+    # 3. Durable acceptance journal & report outside compose/pytest temp cleanup
+    run_dir_env = os.environ.get("ATLASRAG_WPB1_RUN_DIR", "").strip()
+    run_dir = (
+        Path(run_dir_env)
+        if run_dir_env
+        else default_live_runs_dir(os.environ) / exec_id
+    )
+    mirror_report_env = os.environ.get("ATLASRAG_WPB1_REPORT_OUT", "").strip()
+    mirror_report_path = Path(mirror_report_env) if mirror_report_env else None
+    journal = DurableAcceptanceJournal(
+        run_dir=run_dir,
+        execution_id=exec_id,
+        manifest_digest=manifest_digest,
+        mode="live",
+        mirror_report_path=mirror_report_path,
+        forbidden_secrets=(auth.api_key,),
+    )
+    journal.set_report_context(
+        qualified_commit=manifest.qualified_commit,
+        approval_reference=auth.approval_reference,
+        approval_provenance=auth.approval_provenance,
+        offline_qualification_evidence_id=auth.offline_qualification_evidence_id,
+        claim_files=[str(p) for p in claim_paths],
+        manifest=json.loads(manifest.canonical_json()),
+        baseline_vram=baseline_vram,
+        baseline_ram=baseline_ram,
+    )
+    journal.record_run_started(
+        qualified_commit=manifest.qualified_commit,
+        claim_files=claim_paths,
+        approval_reference=auth.approval_reference,
+        approval_provenance=auth.approval_provenance,
+        offline_qualification_evidence_id=auth.offline_qualification_evidence_id,
+    )
+
     state_dir = tmp_path / "state"
     lock_file = tmp_path / "lock" / "runtime.lock"
     ipc_file = tmp_path / "ipc" / "guard_ipc.json"
     diag_file = tmp_path / "diag.json"
     ipc_token = secrets.token_hex(24)
 
-    screenshot_dir_env = os.environ.get("ATLASRAG_WPB1_SCREENSHOT_DIR")
+    screenshot_dir_env = os.environ.get("ATLASRAG_WPB1_SCREENSHOT_DIR", "").strip()
     screenshot_dir = (
-        Path(screenshot_dir_env) if screenshot_dir_env else tmp_path / "screenshots"
+        Path(screenshot_dir_env) if screenshot_dir_env else run_dir / "screenshots"
     )
 
     browser_results: dict[str, Any] = {}
     status_body: dict[str, Any] = {}
     stop_receipt: dict[str, Any] = {}
-    pre_query_vram: dict[str, int] | None = None
-    pre_query_ram: dict[str, int] = {}
-    post_query_vram: dict[str, int] | None = None
-    post_query_ram: dict[str, int] = {}
     doc_summary: list[dict[str, Any]] = []
+    run_error: str | None = None
+    run_status: str = "FAILED"
 
-    async with stage10_isolation_guard(
-        redis_host=redis_host, redis_port=redis_port, milvus_uri=milvus_uri
-    ):
-        with spawn_wpb1_server(
-            mode="live",
-            postgres_dsn=postgres_dsn,
-            knowledge_dir=knowledge_dir,
-            redis_host=redis_host,
-            redis_port=redis_port,
-            milvus_host=milvus_host,
-            milvus_port=milvus_port,
-            searxng_url=searxng_url,
-            state_dir=state_dir,
-            lock_file=lock_file,
-            ipc_file=ipc_file,
-            ipc_token=ipc_token,
-            diag_file=diag_file,
-            port=_unused_port(),
-            model_device="cuda",
-        ) as proc:
-            base_url = json.loads(
-                read_secure_local_file(server_discovery_path(state_dir))
-            )["url"]
-            ipc_port = int(json.loads(ipc_file.read_text(encoding="utf-8"))["port"])
-            ipc = GuardIpcClient(port=ipc_port, token=ipc_token, timeout=30.0)
+    try:
+        async with stage10_isolation_guard(
+            redis_host=redis_host, redis_port=redis_port, milvus_uri=milvus_uri
+        ):
+            with spawn_wpb1_server(
+                mode="live",
+                postgres_dsn=postgres_dsn,
+                knowledge_dir=knowledge_dir,
+                redis_host=redis_host,
+                redis_port=redis_port,
+                milvus_host=milvus_host,
+                milvus_port=milvus_port,
+                searxng_url=searxng_url,
+                state_dir=state_dir,
+                lock_file=lock_file,
+                ipc_file=ipc_file,
+                ipc_token=ipc_token,
+                diag_file=diag_file,
+                port=_unused_port(),
+                model_device="cuda",
+                run_dir=run_dir,
+                execution_id=exec_id,
+                manifest_digest=manifest_digest,
+            ) as proc:
+                base_url = json.loads(
+                    read_secure_local_file(server_discovery_path(state_dir))
+                )["url"]
+                ipc_port = int(json.loads(ipc_file.read_text(encoding="utf-8"))["port"])
+                ipc = GuardIpcClient(port=ipc_port, token=ipc_token, timeout=30.0)
 
-            def _sync_and_ready() -> dict[str, Any]:
-                rc_sync, out_sync, err_sync = _run_cli_with_lock(
-                    lock_file,
-                    ["sync", "--poll-interval", "0.1", "--state-dir", str(state_dir)],
-                )
-                assert rc_sync == EXIT_OK, f"sync failed: {out_sync}\n{err_sync}"
-                with httpx.Client(
-                    base_url=base_url, trust_env=False, timeout=20.0
-                ) as cli:
-                    st = cli.get("/api/v1/status")
-                    assert st.status_code == 200
-                    body = st.json()
-                assert body["mode"] == "SERVING", body
-                assert body["ready"] is True, body
-                assert body["knowledge_verified"] is True, body
-                assert body["query_cache"] == "ACTIVE", body
-                for dep_name in (
-                    "postgres",
-                    "milvus",
-                    "redis",
-                    "searxng",
-                    "embedding",
-                    "reranker",
-                ):
-                    assert body["dependencies"][dep_name] == "HEALTHY", (
-                        f"{dep_name} unhealthy: {body}"
-                    )
-                return dict(body)
-
-            status_body = await anyio.to_thread.run_sync(_sync_and_ready)
-
-            # Assert 4/4 READY documents in PostgreSQL before enabling paid DeepSeek calls
-            pool = PostgresPool(postgres_dsn, min_size=1, max_size=2)
-            await pool.open()
-            try:
-                async with PostgresUnitOfWork(pool) as unit:
-                    docs = sorted(
-                        await unit.documents.list(),
-                        key=lambda d: d.relative_source_path,
-                    )
-                    assert [d.relative_source_path for d in docs] == sorted(
-                        digests.keys()
-                    )
-                    for doc in docs:
-                        assert doc.ingestion_status is IngestionStatus.READY
-                        assert doc.current_revision_id is not None
-                        cnt = await unit.chunks.count_revision(
-                            doc.document_id, doc.current_revision_id
-                        )
-                        assert cnt >= 1
-                        doc_summary.append(
-                            {
-                                "relative_source_path": doc.relative_source_path,
-                                "ingestion_status": doc.ingestion_status.value,
-                                "chunk_count": cnt,
-                            }
-                        )
-            finally:
-                await pool.close()
-
-            def _run_live_chromium_and_stop() -> tuple[
-                dict[str, Any],
-                dict[str, int] | None,
-                dict[str, int],
-                dict[str, int] | None,
-                dict[str, int],
-                dict[str, Any],
-            ]:
-                # Ensure 0 paid calls occurred during startup/sync before arming guard
-                pre_ipc = ipc.call("status")
-                assert pre_ipc["guard"]["admitted_attempts"] == 0, pre_ipc
-
-                pre_v = _sample_vram_mib()
-                pre_r = _sample_ram_mib()
-
-                ipc.call("arm_guard")
-                partial_or_full: dict[str, Any] = {}
-                try:
-                    partial_or_full = execute_registered_submissions_in_chromium(
-                        base_url=base_url,
-                        ipc=ipc,
-                        screenshot_dir=screenshot_dir,
-                    )
-                finally:
-                    post_v = _sample_vram_mib()
-                    post_r = _sample_ram_mib()
-                    rc_stop, out_stop, err_stop = _run_cli_with_lock(
+                def _sync_and_ready() -> dict[str, Any]:
+                    rc_sync, out_sync, err_sync = _run_cli_with_lock(
                         lock_file,
                         [
-                            "stop",
-                            "--timeout",
-                            "20.0",
+                            "sync",
+                            "--poll-interval",
+                            "0.1",
                             "--state-dir",
                             str(state_dir),
-                            "--json",
                         ],
                     )
-                    assert rc_stop == EXIT_OK, f"stop failed: {out_stop}\n{err_stop}"
-                    receipt = json.loads(out_stop)
-                    assert receipt["status"] == "CLEAN_SHUTDOWN", receipt
-                    assert proc.wait(timeout=10.0) == EXIT_OK
-                    assert not server_discovery_path(state_dir).exists()
-                    assert not control_token_path(state_dir).exists()
+                    assert rc_sync == EXIT_OK, f"sync failed: {out_sync}\n{err_sync}"
+                    with httpx.Client(
+                        base_url=base_url, trust_env=False, timeout=20.0
+                    ) as cli:
+                        st = cli.get("/api/v1/status")
+                        assert st.status_code == 200
+                        body = st.json()
+                    assert body["mode"] == "SERVING", body
+                    assert body["ready"] is True, body
+                    assert body["knowledge_verified"] is True, body
+                    assert body["query_cache"] == "ACTIVE", body
+                    for dep_name in (
+                        "postgres",
+                        "milvus",
+                        "redis",
+                        "searxng",
+                        "embedding",
+                        "reranker",
+                    ):
+                        assert body["dependencies"][dep_name] == "HEALTHY", (
+                            f"{dep_name} unhealthy: {body}"
+                        )
+                    return dict(body)
 
-                return partial_or_full, pre_v, pre_r, post_v, post_r, receipt
+                status_body = await anyio.to_thread.run_sync(_sync_and_ready)
 
-            (
-                browser_results,
-                pre_query_vram,
-                pre_query_ram,
-                post_query_vram,
-                post_query_ram,
-                stop_receipt,
-            ) = await anyio.to_thread.run_sync(_run_live_chromium_and_stop)
+                # Assert exact 4/4 READY docs and exact [5, 4, 2, 2] chunk counts = 13 total
+                pool = PostgresPool(postgres_dsn, min_size=1, max_size=2)
+                await pool.open()
+                total_chunks = 0
+                try:
+                    async with PostgresUnitOfWork(pool) as unit:
+                        docs = sorted(
+                            await unit.documents.list(),
+                            key=lambda d: d.relative_source_path,
+                        )
+                        assert [d.relative_source_path for d in docs] == sorted(
+                            digests.keys()
+                        )
+                        for doc in docs:
+                            assert doc.ingestion_status is IngestionStatus.READY
+                            assert doc.current_revision_id is not None
+                            cnt = await unit.chunks.count_revision(
+                                doc.document_id, doc.current_revision_id
+                            )
+                            expected_cnt = EXPECTED_CHUNK_COUNTS[
+                                doc.relative_source_path
+                            ]
+                            assert cnt == expected_cnt, (
+                                doc.relative_source_path,
+                                cnt,
+                                expected_cnt,
+                            )
+                            total_chunks += cnt
+                            doc_summary.append(
+                                {
+                                    "relative_source_path": doc.relative_source_path,
+                                    "ingestion_status": doc.ingestion_status.value,
+                                    "chunk_count": cnt,
+                                }
+                            )
+                        assert total_chunks == 13, total_chunks
+                finally:
+                    await pool.close()
 
-    diag = json.loads(diag_file.read_text(encoding="utf-8"))
-    report: dict[str, Any] = {
-        "execution_id": exec_id,
-        "manifest_digest": manifest_digest,
-        "owner_approval_reference": manifest.owner_approval_reference,
-        "qualified_commit": manifest.qualified_commit,
-        "claim_files": [str(p) for p in claim_paths],
-        "manifest": json.loads(manifest.canonical_json()),
-        "baseline_vram": baseline_vram,
-        "baseline_ram": baseline_ram,
-        "pre_query_vram": pre_query_vram,
-        "pre_query_ram": pre_query_ram,
-        "post_query_vram": post_query_vram,
-        "post_query_ram": post_query_ram,
-        "status_response": status_body,
-        "ingested_documents": doc_summary,
-        "browser_results": browser_results,
-        "server_diagnostics": diag,
-        "stop_receipt": stop_receipt,
-    }
+                runtime_fp = str(status_body["runtime_fingerprint"])
 
-    report_out = os.environ.get("ATLASRAG_WPB1_REPORT_OUT")
-    if report_out:
-        out_file = Path(report_out)
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        out_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                def _redis_cache_check(session_id: str, spec: Any) -> dict[str, Any]:
+                    filters = (
+                        QueryFilters.model_validate(spec.filters)
+                        if spec.filters
+                        else None
+                    )
+                    req = UserTurnRequest(
+                        session_id=session_id,
+                        query=spec.query,
+                        filters=filters,
+                    )
+                    key = query_cache_key(session_id, runtime_fp, request_hash(req))
+                    rcli = Redis(host=redis_host, port=redis_port, db=0)
+                    try:
+                        exists = int(rcli.exists(key)) > 0
+                        session_keys = [
+                            k.decode("utf-8", errors="replace")
+                            if isinstance(k, bytes)
+                            else str(k)
+                            for k in rcli.scan_iter(f"atlasrag:query:{session_id}:*")
+                        ]
+                        return {
+                            "present": exists,
+                            "checked_key": key,
+                            "session_cached_keys_count": len(session_keys),
+                        }
+                    finally:
+                        rcli.close()
 
-    # Strict final assertions
-    guard_final = diag["guard"]
-    assert len(browser_results["submissions"]) == 8
-    assert all(sub["assertions_passed"] for sub in browser_results["submissions"])
-    assert int(guard_final["admitted_attempts"]) <= 24
-    assert guard_final["usage_unknown"] is False
-    assert int(diag["barrier_entered_count"]) == 1
-    assert int(diag["barrier_cancelled_count"]) == 1
+                def _run_live_chromium_and_stop() -> tuple[
+                    dict[str, Any],
+                    dict[str, int] | None,
+                    dict[str, int],
+                    dict[str, int] | None,
+                    dict[str, int],
+                    dict[str, Any],
+                ]:
+                    pre_ipc = ipc.call("status")
+                    assert pre_ipc["guard"]["admitted_attempts"] == 0, pre_ipc
+
+                    pre_v = _sample_vram_mib()
+                    pre_r = _sample_ram_mib()
+                    import importlib.metadata as _meta
+
+                    pw_ver = _meta.version("playwright")
+                    journal.record_precheck(
+                        {
+                            "corpus_digests": digests,
+                            "corpus_total_bytes": WPB_CORPUS_TOTAL_BYTES,
+                            "ingested_documents": doc_summary,
+                            "total_chunks": total_chunks,
+                            "playwright_version": pw_ver,
+                            "status_response": status_body,
+                            "pre_query_vram": pre_v,
+                            "pre_query_ram": pre_r,
+                        }
+                    )
+                    journal.write_report()
+
+                    ipc.call("arm_guard")
+                    res: dict[str, Any] = {}
+                    post_v: dict[str, int] | None = None
+                    post_r: dict[str, int] = {}
+                    receipt: dict[str, Any] = {}
+                    try:
+                        res = execute_registered_submissions_in_chromium(
+                            base_url=base_url,
+                            ipc=ipc,
+                            screenshot_dir=screenshot_dir,
+                            journal=journal,
+                            cache_absence_check=_redis_cache_check,
+                        )
+                    finally:
+                        post_v = _sample_vram_mib()
+                        post_r = _sample_ram_mib()
+                        journal.set_report_context(
+                            pre_query_vram=pre_v,
+                            pre_query_ram=pre_r,
+                            post_query_vram=post_v,
+                            post_query_ram=post_r,
+                        )
+                        rc_stop, out_stop, err_stop = _run_cli_with_lock(
+                            lock_file,
+                            [
+                                "stop",
+                                "--timeout",
+                                "20.0",
+                                "--state-dir",
+                                str(state_dir),
+                                "--json",
+                            ],
+                        )
+                        if out_stop.strip():
+                            try:
+                                receipt = json.loads(out_stop)
+                            except json.JSONDecodeError:
+                                receipt = {"raw_stdout": out_stop}
+                        journal.set_report_context(stop_receipt=receipt)
+                        assert rc_stop == EXIT_OK, (
+                            f"stop failed: {out_stop}\n{err_stop}"
+                        )
+                        assert receipt.get("status") == "CLEAN_SHUTDOWN", receipt
+                        assert proc.wait(timeout=10.0) == EXIT_OK
+                        assert not server_discovery_path(state_dir).exists()
+                        assert not control_token_path(state_dir).exists()
+
+                    return res, pre_v, pre_r, post_v, post_r, receipt
+
+                (
+                    browser_results,
+                    pre_query_vram,
+                    pre_query_ram,
+                    post_query_vram,
+                    post_query_ram,
+                    stop_receipt,
+                ) = await anyio.to_thread.run_sync(_run_live_chromium_and_stop)
+
+        diag = json.loads(diag_file.read_text(encoding="utf-8"))
+        guard_final = diag["guard"]
+        assert len(browser_results["submissions"]) == 8
+        assert all(sub["assertions_passed"] for sub in browser_results["submissions"])
+        assert int(guard_final["admitted_attempts"]) <= 24
+        assert guard_final["usage_unknown"] is False
+        assert int(diag["barrier_entered_count"]) == 1
+        assert int(diag["barrier_cancelled_count"]) == 1
+        run_status = "PASSED"
+        journal.set_report_context(
+            status_response=status_body,
+            ingested_documents=doc_summary,
+            pre_query_vram=pre_query_vram,
+            pre_query_ram=pre_query_ram,
+            post_query_vram=post_query_vram,
+            post_query_ram=post_query_ram,
+            browser_results=browser_results,
+            server_diagnostics=diag,
+        )
+    except Exception as exc:
+        run_error = f"{type(exc).__name__}: {exc}"
+        run_status = "PARTIAL_FAILURE" if browser_results else "FAILED"
+        raise
+    finally:
+        if diag_file.exists():
+            try:
+                journal.set_report_context(
+                    server_diagnostics=json.loads(diag_file.read_text(encoding="utf-8"))
+                )
+            except (OSError, json.JSONDecodeError):
+                pass
+        journal.record_run_finished(
+            status="PASSED"
+            if run_status == "PASSED"
+            else ("PARTIAL_FAILURE" if run_status == "PARTIAL_FAILURE" else "FAILED"),
+            error=run_error,
+            stop_receipt=stop_receipt or None,
+        )

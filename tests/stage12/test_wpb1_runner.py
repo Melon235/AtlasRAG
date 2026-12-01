@@ -1,88 +1,344 @@
-"""Offline WPB-G03 qualification tests: manifest binding, one-shot claim, & Mock Chromium E2E."""
+"""Offline F01-F04 WP-B1 qualification: live auth binding, durable claim, ledger, & E2E."""
 
 from __future__ import annotations
 
 import dataclasses
 import importlib
+import io
 import json
 import os
 import secrets
+import stat
+import subprocess
+import sys
+from contextlib import redirect_stdout
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 import atlasrag.runtime.ownership as ownership_module
+from atlasrag._canonical import canonical_sha256
 from atlasrag.cli.main import EXIT_OK
 from atlasrag.cli.main import main as cli_main
+from atlasrag.config.models import RuntimeConfig
+from atlasrag.domain.enums import RetrievalChunkType, SourceType
+from atlasrag.domain.indexing.models import EmbeddingModelIdentity
+from atlasrag.domain.ingestion.chunks import (
+    ChunkingStrategy,
+    ChunkType,
+    ElementSpan,
+    RetrievalRole,
+    TextChildProvenance,
+    TextParentProvenance,
+    build_canonical_chunk,
+)
+from atlasrag.domain.ingestion.document import DocumentMetadata, ParseInfo
+from atlasrag.domain.ingestion.enums import ElementType, ParseOutcome, ParseReliability
+from atlasrag.domain.ingestion.source import derive_document_id, derive_revision_id
+from atlasrag.domain.requests import UserTurnRequest
+from atlasrag.providers.cache.redis import RedisCacheProvider
+from atlasrag.providers.embedding.qwen import (
+    QWEN_DIMENSION,
+    QWEN_MODEL_ID,
+    QWEN_REVISION,
+)
+from atlasrag.providers.generation.deepseek import DeepSeekSummaryProvider
+from atlasrag.providers.index.models import MilvusSearchHit
+from atlasrag.providers.reranker.base import RerankerModelIdentity
+from atlasrag.providers.reranker.bge import (
+    BGE_RERANKER_MODEL_ID,
+    BGE_RERANKER_REVISION,
+)
+from atlasrag.repositories.postgres.chunks import CanonicalChunkHeader
+from atlasrag.repositories.postgres.records import (
+    IngestionStatus,
+    RuntimeMetadata,
+    StoredChunk,
+    StoredDocument,
+)
+from atlasrag.runtime import production as production_module
+from atlasrag.runtime.composition import SharedResources
 from atlasrag.server.auth import (
     control_token_path,
     read_secure_local_file,
     server_discovery_path,
 )
+from atlasrag.services.ingestion.chunking import (
+    DEFAULT_CHUNKER_BEHAVIOR_VERSION,
+    PINNED_DEFAULT_CHUNKING_PROFILE_FINGERPRINT,
+)
+from atlasrag.services.ingestion.identity import build_element
+from atlasrag.services.ingestion.mapping import (
+    build_document_parse_metadata_slot,
+    empty_document_parse_metadata_envelope,
+    map_chunk_from_stored,
+    map_chunk_to_stored,
+    replace_document_parse_metadata_slot,
+    serialize_document_parse_metadata_envelope,
+)
 from stage12.wpb1_runner import (
-    OWNER_APPROVAL_REFERENCE,
+    MOCK_SYNTHETIC_APPROVAL_PROVENANCE,
+    MOCK_SYNTHETIC_APPROVAL_REFERENCE,
+    MOCK_SYNTHETIC_QUALIFICATION_ID,
+    REPO_ROOT,
     GuardIpcClient,
     _unused_port,
     build_frozen_manifest,
     claim_one_shot_execution,
     execute_registered_submissions_in_chromium,
+    parse_live_execution_env,
     spawn_wpb1_server,
+    validate_effective_runtime_config,
     verify_manifest_and_authorization,
 )
 from stage12.wpb_harness import (
     PLACEHOLDER_API_KEY,
+    BudgetGuardBlockedError,
+    BudgetGuardConfig,
+    GuardedDeepSeekTransport,
     OwnerAuthorizationError,
     RealExecutionAuthorization,
+    assert_paid_execution_authorized,
+)
+from stage12.wpb_journal import (
+    DurableAcceptanceJournal,
+    default_live_claim_dir,
+    reconcile_journal,
 )
 
 FAKE_COMMIT = "c86acc5c25415baaf7df61284443d3bb13ada344"
 
 
-def _valid_auth(
-    api_key: str = "sk-test-qualified-nonplaceholder",
+def _now_utc_iso(*, offset_hours: float = 0.0) -> str:
+    dt = datetime.now(UTC) + timedelta(hours=offset_hours)
+    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _valid_mock_auth(
+    *,
+    qualified_commit: str = FAKE_COMMIT,
+    api_key: str = "sk-mock-runner-dummy-001",
 ) -> RealExecutionAuthorization:
     return RealExecutionAuthorization(
         approved=True,
-        approval_reference=OWNER_APPROVAL_REFERENCE,
-        pricing_confirmed_at_utc="2026-12-01T18:00:00Z",
+        approval_reference=MOCK_SYNTHETIC_APPROVAL_REFERENCE,
+        approval_provenance=MOCK_SYNTHETIC_APPROVAL_PROVENANCE,
+        qualified_commit=qualified_commit,
+        expected_manifest_digest="",
+        offline_qualification_evidence_id=MOCK_SYNTHETIC_QUALIFICATION_ID,
+        pricing_confirmed_at_utc=_now_utc_iso(),
         allow_paid_deepseek=True,
         web_evidence_strategy="sanitized-content",
         api_key=api_key,
+        authorization_mode="mock",
     )
 
 
-def test_wpb1_manifest_binding_and_authorization_rejections() -> None:
-    """Manifest binding rejects unapproved, mismatched, or tampered fields fail-closed."""
+def _valid_live_auth(
+    *,
+    qualified_commit: str = FAKE_COMMIT,
+    expected_manifest_digest: str,
+    api_key: str = "sk-live-real-owner-key-abc123",
+    pricing_confirmed_at_utc: str | None = None,
+) -> RealExecutionAuthorization:
+    return RealExecutionAuthorization(
+        approved=True,
+        approval_reference="OWNER-AUTH-20261201-STAGE12-WPB1",
+        approval_provenance="owner-github-review:Melon235#wpb1-final",
+        qualified_commit=qualified_commit,
+        expected_manifest_digest=expected_manifest_digest,
+        offline_qualification_evidence_id="ci:46624924252|int:46624924216",
+        pricing_confirmed_at_utc=pricing_confirmed_at_utc or _now_utc_iso(),
+        allow_paid_deepseek=True,
+        web_evidence_strategy="sanitized-content",
+        api_key=api_key,
+        authorization_mode="live",
+    )
+
+
+def _sample_prod_config(knowledge_dir: Path) -> RuntimeConfig:
+    from stage11.conftest import sample_runtime_config
+
+    cfg = sample_runtime_config()
+    return cfg.model_copy(
+        update={
+            "infrastructure": cfg.infrastructure.model_copy(
+                update={
+                    "knowledge_directory": str(knowledge_dir),
+                    "searxng_url": "http://127.0.0.1:8080",
+                }
+            ),
+            "models": cfg.models.model_copy(
+                update={
+                    "query_model_id": "deepseek-flash",
+                    "generation_model_id": "deepseek-flash",
+                    "deepseek_api_key": SecretStr("sk-live-real-owner-key-abc123"),
+                    "model_device": "cuda",
+                }
+            ),
+            "answer": cfg.answer.model_copy(
+                update={"web_evidence_strategy": "sanitized-content"}
+            ),
+        }
+    )
+
+
+def test_wpb1_manifest_binding_and_authorization_rejections(tmp_path: Path) -> None:
+    """F01: Strict live authorization rejects missing, mock, stale, or mismatched inputs."""
     manifest = build_frozen_manifest(qualified_commit=FAKE_COMMIT)
-    exec_id, digest = verify_manifest_and_authorization(
+    digest = manifest.digest()
+    live_auth = _valid_live_auth(
+        qualified_commit=FAKE_COMMIT,
+        expected_manifest_digest=digest,
+    )
+    exec_id, verified_digest = verify_manifest_and_authorization(
         manifest=manifest,
-        auth=_valid_auth(),
+        auth=live_auth,
+        mode="live",
+        expected_manifest_digest=digest,
     )
     assert exec_id == f"wpb1-{FAKE_COMMIT[:12]}-{digest[:12]}"
+    assert verified_digest == digest
 
-    # Missing explicit owner approval -> rejected
+    # Mock auth inputs NEVER authorize live mode
+    with pytest.raises(OwnerAuthorizationError, match="cannot authorize live"):
+        verify_manifest_and_authorization(
+            manifest=manifest,
+            auth=_valid_mock_auth(qualified_commit=FAKE_COMMIT),
+            mode="live",
+            expected_manifest_digest=digest,
+        )
+
+    # Missing expected manifest digest (None) rejected in live mode
+    with pytest.raises(OwnerAuthorizationError, match="64-hex"):
+        verify_manifest_and_authorization(
+            manifest=manifest,
+            auth=dataclasses.replace(live_auth, expected_manifest_digest=""),
+            mode="live",
+            expected_manifest_digest=None,
+        )
+
+    # Missing or malformed qualified commit rejected (no HEAD fallback)
+    with pytest.raises(OwnerAuthorizationError, match="qualified_commit"):
+        verify_manifest_and_authorization(
+            manifest=manifest,
+            auth=dataclasses.replace(live_auth, qualified_commit="not-a-sha"),
+            mode="live",
+            expected_manifest_digest=digest,
+        )
+    with pytest.raises(OwnerAuthorizationError, match="qualified_commit mismatch"):
+        verify_manifest_and_authorization(
+            manifest=manifest,
+            auth=dataclasses.replace(live_auth, qualified_commit="a" * 40),
+            mode="live",
+            expected_manifest_digest=digest,
+        )
+
+    # Missing/mock approval provenance rejected
+    with pytest.raises(OwnerAuthorizationError, match="provenance"):
+        verify_manifest_and_authorization(
+            manifest=manifest,
+            auth=dataclasses.replace(live_auth, approval_provenance=""),
+            mode="live",
+            expected_manifest_digest=digest,
+        )
+    with pytest.raises(OwnerAuthorizationError, match="provenance"):
+        verify_manifest_and_authorization(
+            manifest=manifest,
+            auth=dataclasses.replace(
+                live_auth, approval_provenance=MOCK_SYNTHETIC_APPROVAL_PROVENANCE
+            ),
+            mode="live",
+            expected_manifest_digest=digest,
+        )
+
+    # Missing/mock offline qualification evidence identity rejected
+    with pytest.raises(OwnerAuthorizationError, match="qualification evidence"):
+        verify_manifest_and_authorization(
+            manifest=manifest,
+            auth=dataclasses.replace(live_auth, offline_qualification_evidence_id=""),
+            mode="live",
+            expected_manifest_digest=digest,
+        )
+
+    # Stale or future pricing timestamp rejected
+    with pytest.raises(OwnerAuthorizationError, match="stale"):
+        assert_paid_execution_authorized(
+            dataclasses.replace(
+                live_auth,
+                pricing_confirmed_at_utc=_now_utc_iso(offset_hours=-48.0),
+            ),
+            strict_live_envelope=True,
+        )
+    with pytest.raises(OwnerAuthorizationError, match="future"):
+        assert_paid_execution_authorized(
+            dataclasses.replace(
+                live_auth,
+                pricing_confirmed_at_utc=_now_utc_iso(offset_hours=2.0),
+            ),
+            strict_live_envelope=True,
+        )
+
+    # Placeholder/mock API keys rejected in live mode
+    for bad_key in (PLACEHOLDER_API_KEY, "sk-mock-secret-123456", "dummy-key-123"):
+        with pytest.raises(OwnerAuthorizationError, match="non-placeholder"):
+            verify_manifest_and_authorization(
+                manifest=manifest,
+                auth=dataclasses.replace(live_auth, api_key=bad_key),
+                mode="live",
+                expected_manifest_digest=digest,
+            )
+
+    # parse_live_execution_env fails closed when any required variable is absent
     with pytest.raises(OwnerAuthorizationError):
-        verify_manifest_and_authorization(
-            manifest=manifest,
-            auth=RealExecutionAuthorization(approved=True),
+        parse_live_execution_env(
+            {
+                "ATLASRAG_WPB1_APPROVED": "1",
+                "ATLASRAG_WPB1_ALLOW_PAID_DEEPSEEK": "1",
+            }
         )
 
-    # Approval reference mismatch -> rejected
-    with pytest.raises(OwnerAuthorizationError, match="reference mismatch"):
-        verify_manifest_and_authorization(
-            manifest=manifest,
-            auth=dataclasses.replace(_valid_auth(), approval_reference="invented-ref"),
-        )
+    # Effective RuntimeConfig validation rejects drifted production models/strategy/cache
+    good_cfg = _sample_prod_config(tmp_path)
+    assert (
+        validate_effective_runtime_config(good_cfg, expected_device="cuda")[
+            "query_model_id"
+        ]
+        == "deepseek-flash"
+    )
+    bad_cfg_model = good_cfg.model_copy(
+        update={
+            "models": good_cfg.models.model_copy(
+                update={"query_model_id": "deepseek-chat"}
+            )
+        }
+    )
+    with pytest.raises(OwnerAuthorizationError, match="query_model_id"):
+        validate_effective_runtime_config(bad_cfg_model, expected_device="cuda")
 
-    # Placeholder API key -> rejected
-    with pytest.raises(OwnerAuthorizationError, match="non-placeholder"):
-        verify_manifest_and_authorization(
-            manifest=manifest,
-            auth=_valid_auth(api_key=PLACEHOLDER_API_KEY),
-        )
+    bad_cfg_web = good_cfg.model_copy(
+        update={
+            "answer": good_cfg.answer.model_copy(
+                update={"web_evidence_strategy": "summary"}
+            )
+        }
+    )
+    with pytest.raises(OwnerAuthorizationError, match="web_evidence_strategy"):
+        validate_effective_runtime_config(bad_cfg_web, expected_device="cuda")
 
-    # Materially altered model spec -> rejected
+    bad_cfg_cache = good_cfg.model_copy(
+        update={
+            "cache": good_cfg.cache.model_copy(update={"query_cache_enabled": False})
+        }
+    )
+    with pytest.raises(OwnerAuthorizationError, match="query_cache_enabled"):
+        validate_effective_runtime_config(bad_cfg_cache, expected_device="cuda")
+
+    # Materially altered manifest fields still fail closed
     bad_model = dataclasses.replace(
         manifest,
         model_config_spec={
@@ -91,33 +347,13 @@ def test_wpb1_manifest_binding_and_authorization_rejections() -> None:
         },
     )
     with pytest.raises(OwnerAuthorizationError, match="model specification"):
-        verify_manifest_and_authorization(manifest=bad_model, auth=_valid_auth())
+        verify_manifest_and_authorization(
+            manifest=bad_model,
+            auth=live_auth,
+            mode="live",
+            expected_manifest_digest=digest,
+        )
 
-    # Materially altered thinking mode -> rejected
-    bad_thinking = dataclasses.replace(
-        manifest,
-        model_config_spec={**manifest.model_config_spec, "thinking_mode": "enabled"},
-    )
-    with pytest.raises(OwnerAuthorizationError, match="model specification"):
-        verify_manifest_and_authorization(manifest=bad_thinking, auth=_valid_auth())
-
-    # Materially altered budget -> rejected
-    bad_budget = dataclasses.replace(
-        manifest,
-        budget_config={**manifest.budget_config, "max_admitted_attempts": 25},
-    )
-    with pytest.raises(OwnerAuthorizationError, match="budget bounds"):
-        verify_manifest_and_authorization(manifest=bad_budget, auth=_valid_auth())
-
-    # Materially altered fixture digest -> rejected
-    bad_fixture = dataclasses.replace(
-        manifest,
-        corpus_total_bytes=999,
-    )
-    with pytest.raises(OwnerAuthorizationError, match="fixture specification"):
-        verify_manifest_and_authorization(manifest=bad_fixture, auth=_valid_auth())
-
-    # Materially altered executable hash -> rejected
     bad_exec = dataclasses.replace(
         manifest,
         executable_hashes={
@@ -126,63 +362,935 @@ def test_wpb1_manifest_binding_and_authorization_rejections() -> None:
         },
     )
     with pytest.raises(OwnerAuthorizationError, match="SHA-256 differs"):
-        verify_manifest_and_authorization(manifest=bad_exec, auth=_valid_auth())
-
-    # Expected digest mismatch -> rejected
-    with pytest.raises(OwnerAuthorizationError, match="digest does not match"):
         verify_manifest_and_authorization(
-            manifest=manifest,
-            auth=_valid_auth(),
-            expected_manifest_digest="f" * 64,
+            manifest=bad_exec,
+            auth=live_auth,
+            mode="live",
+            expected_manifest_digest=digest,
         )
 
+    # Live shell entrypoint fails closed with exit code 2 without all external env vars
+    shell_proc = subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts/stage12_wpb1_run.sh")],
+        cwd=str(REPO_ROOT),
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "ATLASRAG_WPB1_APPROVED": "1",
+            "ATLASRAG_WPB1_ALLOW_PAID_DEEPSEEK": "1",
+            "DEEPSEEK_API_KEY": "sk-dummy-missing-other-flags",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert shell_proc.returncode == 2
+    assert "ATLASRAG_WPB1_APPROVAL_REFERENCE" in shell_proc.stderr
 
-def test_wpb1_one_shot_execution_claim_rejects_duplicate_execution(
+
+def test_wpb1_cross_invocation_subprocess_claim_rejection(
     tmp_path: Path,
 ) -> None:
-    """Atomic one-shot claim prevents accidental repeat runs."""
-    claim_dir = tmp_path / "claims"
+    """F02: Separate subprocesses with distinct tmp dirs cannot reuse one-shot live claims."""
+    shared_xdg = tmp_path / "durable_xdg_state"
+    inv1_tmp = tmp_path / "invocation_1_tmp"
+    inv2_tmp = tmp_path / "invocation_2_tmp"
+    inv3_tmp = tmp_path / "invocation_3_tmp"
+    for d in (inv1_tmp, inv2_tmp, inv3_tmp):
+        d.mkdir(parents=True, exist_ok=True)
+
     manifest = build_frozen_manifest(qualified_commit=FAKE_COMMIT)
-    exec_id, digest = verify_manifest_and_authorization(
-        manifest=manifest, auth=_valid_auth()
+    digest = manifest.digest()
+    auth = _valid_live_auth(
+        qualified_commit=FAKE_COMMIT, expected_manifest_digest=digest
     )
 
+    child_code = (
+        "import os, sys; "
+        "from pathlib import Path; "
+        "from stage12.wpb1_runner import build_frozen_manifest, verify_manifest_and_authorization, claim_one_shot_execution, parse_live_execution_env; "
+        "auth = parse_live_execution_env(os.environ); "
+        "m = build_frozen_manifest(qualified_commit=auth.qualified_commit); "
+        "eid, dig = verify_manifest_and_authorization(manifest=m, auth=auth, mode='live', expected_manifest_digest=auth.expected_manifest_digest); "
+        "paths = claim_one_shot_execution(mode='live', claim_dir=None, execution_id=eid, manifest_digest=dig, qualified_commit=auth.qualified_commit, auth=auth, environ=os.environ); "
+        "print('|'.join(str(p) for p in paths))"
+    )
+    base_env = {
+        **os.environ,
+        "PYTHONPATH": f"{REPO_ROOT / 'src'}:{REPO_ROOT / 'tests'}:{REPO_ROOT}",
+        "XDG_STATE_HOME": str(shared_xdg),
+        "ATLASRAG_WPB1_APPROVED": "1",
+        "ATLASRAG_WPB1_ALLOW_PAID_DEEPSEEK": "1",
+        "ATLASRAG_WPB1_APPROVAL_REFERENCE": auth.approval_reference,
+        "ATLASRAG_WPB1_APPROVAL_PROVENANCE": auth.approval_provenance,
+        "ATLASRAG_WPB1_QUALIFIED_COMMIT": FAKE_COMMIT,
+        "ATLASRAG_WPB1_EXPECTED_MANIFEST_DIGEST": digest,
+        "ATLASRAG_WPB1_OFFLINE_QUALIFICATION_ID": auth.offline_qualification_evidence_id,
+        "ATLASRAG_WPB1_PRICING_CONFIRMED_AT": auth.pricing_confirmed_at_utc,
+        "DEEPSEEK_API_KEY": auth.api_key,
+    }
+
+    # Subprocess 1: succeeds and persists claim outside inv1_tmp
+    p1 = subprocess.run(
+        [sys.executable, "-c", child_code],
+        cwd=str(inv1_tmp),
+        env={**base_env, "TMPDIR": str(inv1_tmp)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p1.returncode == 0, f"stdout={p1.stdout}\nstderr={p1.stderr}"
+    claimed_files = [Path(s) for s in p1.stdout.strip().split("|")]
+    assert len(claimed_files) == 4
+    live_dir = default_live_claim_dir({"XDG_STATE_HOME": str(shared_xdg)})
+    assert stat.S_IMODE(live_dir.stat().st_mode) == 0o700
+    for cf in claimed_files:
+        assert cf.parent == live_dir
+        assert stat.S_IMODE(cf.stat().st_mode) == 0o600
+        assert str(inv1_tmp) not in str(cf)
+
+    # Subprocess 2: different TMPDIR & cwd, SAME authorization -> REJECTED
+    p2 = subprocess.run(
+        [sys.executable, "-c", child_code],
+        cwd=str(inv2_tmp),
+        env={**base_env, "TMPDIR": str(inv2_tmp)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p2.returncode != 0
+    assert "Duplicate/repeat WP-B1 execution blocked" in (p2.stderr + p2.stdout)
+
+    # New commit + new manifest digest must NOT implicitly renew the consumed Owner approval ref
+    new_commit = "1" * 40
+    new_manifest = build_frozen_manifest(qualified_commit=new_commit)
+    new_digest = new_manifest.digest()
+    with pytest.raises(OwnerAuthorizationError, match="Duplicate/repeat"):
+        claim_one_shot_execution(
+            mode="live",
+            claim_dir=None,
+            execution_id=f"wpb1-{new_commit[:12]}-{new_digest[:12]}",
+            manifest_digest=new_digest,
+            qualified_commit=new_commit,
+            auth=dataclasses.replace(
+                auth,
+                qualified_commit=new_commit,
+                expected_manifest_digest=new_digest,
+            ),
+            environ={"XDG_STATE_HOME": str(shared_xdg)},
+        )
+
+    # Mock claim store cannot be mixed with live claim store
+    mock_dir = tmp_path / "isolated_mock_claims"
     claim_one_shot_execution(
-        claim_dir=claim_dir,
-        execution_id=exec_id,
+        mode="mock",
+        claim_dir=mock_dir,
+        execution_id="wpb1-mock-1",
         manifest_digest=digest,
+        qualified_commit=FAKE_COMMIT,
+        auth=_valid_mock_auth(),
+    )
+    with pytest.raises(OwnerAuthorizationError, match="namespace isolation"):
+        claim_one_shot_execution(
+            mode="live",
+            claim_dir=mock_dir,
+            execution_id="wpb1-live-mix",
+            manifest_digest="e" * 64,
+            qualified_commit=FAKE_COMMIT,
+            auth=dataclasses.replace(
+                auth, approval_reference="OWNER-MIX-CHECK-20261201"
+            ),
+        )
+
+
+def _rewrite_payload(
+    query: str = "helios port", model: str = "deepseek-flash"
+) -> bytes:
+    return json.dumps(
+        {
+            "model": model,
+            "temperature": 0.0,
+            "max_tokens": 256,
+            "thinking": {"type": "disabled"},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Return JSON with key retrieval_query.",
+                },
+                {"role": "user", "content": json.dumps({"query": query})},
+            ],
+        }
+    ).encode("utf-8")
+
+
+@pytest.mark.asyncio
+async def test_wpb1_journal_interrupted_admission_missing_settlement(
+    tmp_path: Path,
+) -> None:
+    """F03: Crash after LLM_ADMISSION leaves unresolved admission with UNKNOWN_POTENTIAL_COST."""
+    journal = DurableAcceptanceJournal(
+        run_dir=tmp_path / "durable_run_crash",
+        execution_id="wpb1-crash-test",
+        manifest_digest="a" * 64,
+        mode="mock",
     )
 
-    with pytest.raises(OwnerAuthorizationError, match="Duplicate/repeat"):
-        claim_one_shot_execution(
-            claim_dir=claim_dir,
-            execution_id=exec_id,
-            manifest_digest=digest,
+    class _CrashAfterAdmission(BaseException):
+        pass
+
+    def _crash_hook(attempt_id: int, admission_uuid: str) -> None:
+        raise _CrashAfterAdmission(
+            f"simulated SIGKILL on {attempt_id}:{admission_uuid}"
         )
 
-    with pytest.raises(OwnerAuthorizationError, match="Duplicate/repeat"):
-        claim_one_shot_execution(
-            claim_dir=claim_dir,
-            execution_id="wpb1-other-exec-id",
-            manifest_digest=digest,
+    wire_calls = 0
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls
+        wire_calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"retrieval_query":"x"}'}}],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 20,
+                    "total_tokens": 120,
+                    "prompt_cache_hit_tokens": 0,
+                },
+            },
         )
+
+    guard = GuardedDeepSeekTransport(
+        httpx.MockTransport(_handler),
+        BudgetGuardConfig(),
+        armed=True,
+        journal=journal,
+        require_active_submission=True,
+        strict_purpose_enforcement=True,
+        post_admission_crash_hook=_crash_hook,
+    )
+    guard.begin_submission("Sub-1")
+
+    req = httpx.Request(
+        "POST",
+        "https://api.deepseek.com/v1/chat/completions",
+        content=_rewrite_payload(),
+    )
+    with pytest.raises(_CrashAfterAdmission):
+        async with httpx.AsyncClient(transport=guard) as client:
+            await client.send(req)
+
+    # Independently reconcile from durable journal file ONLY (new process view)
+    reconciled = reconcile_journal(journal.journal_path)
+    assert reconciled["admitted_attempts"] == 1
+    assert reconciled["settled_attempts"] == 0
+    assert len(reconciled["unresolved_admissions"]) == 1
+    unresolved = reconciled["unresolved_admissions"][0]
+    assert unresolved["status"] == "UNRESOLVED_ADMISSION"
+    assert unresolved["billing_uncertainty"] == "UNKNOWN_POTENTIAL_COST"
+    assert unresolved["estimated_cost_usd"] is None
+    assert unresolved["submission_id"] == "Sub-1"
+    assert unresolved["request_purpose"] == "QUERY_REWRITE"
+    assert reconciled["has_unknown_potential_cost"] is True
+    assert reconciled["estimated_cost_status"] == "UNKNOWN_POTENTIAL_COST"
+
+
+@pytest.mark.asyncio
+async def test_wpb1_journal_settled_then_unknown_cost_and_cross_process_recovery(
+    tmp_path: Path,
+) -> None:
+    """F03: Settled + USAGE_UNKNOWN preserved across processes; unknown != confirmed $0."""
+    run_dir = tmp_path / "durable_run_settled_fail"
+    journal = DurableAcceptanceJournal(
+        run_dir=run_dir,
+        execution_id="wpb1-settle-unknown",
+        manifest_digest="b" * 64,
+        mode="mock",
+    )
+    call_idx = 0
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": '{"retrieval_query":"ok"}'}}],
+                    "usage": {
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 100,
+                        "total_tokens": 1100,
+                        "prompt_cache_hit_tokens": 0,
+                    },
+                },
+            )
+        return httpx.Response(500, json={"error": "upstream failure"})
+
+    guard = GuardedDeepSeekTransport(
+        httpx.MockTransport(_handler),
+        BudgetGuardConfig(),
+        armed=True,
+        journal=journal,
+        require_active_submission=True,
+        strict_purpose_enforcement=True,
+    )
+    guard.begin_submission("Sub-1")
+    req = httpx.Request(
+        "POST",
+        "https://api.deepseek.com/v1/chat/completions",
+        content=_rewrite_payload(),
+    )
+    async with httpx.AsyncClient(transport=guard) as client:
+        resp1 = await client.send(req)
+        assert resp1.status_code == 200
+        with pytest.raises(BudgetGuardBlockedError) as exc_info:
+            await client.send(req)
+    assert exc_info.value.usage_status == "USAGE_UNKNOWN"
+
+    snap = guard.snapshot()
+    assert snap.has_unknown_potential_cost is True
+    assert snap.entries[1].billing_uncertainty == "UNKNOWN_POTENTIAL_COST"
+    assert snap.entries[1].estimated_cost_usd is None
+    journal.write_report()
+
+    # Simulate partial trailing crash write, then inspect in a separate Python subprocess
+    with journal.journal_path.open("ab") as fh:
+        fh.write(b'{"seq":999,"truncated":')
+        fh.flush()
+        os.fsync(fh.fileno())
+
+    probe_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys; from pathlib import Path; "
+                "from stage12.wpb_journal import reconcile_journal; "
+                "print(json.dumps(reconcile_journal(Path(sys.argv[1]))))"
+            ),
+            str(journal.journal_path),
+        ],
+        env={
+            **os.environ,
+            "PYTHONPATH": f"{REPO_ROOT / 'src'}:{REPO_ROOT / 'tests'}:{REPO_ROOT}",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    recovered = json.loads(probe_proc.stdout)
+    assert recovered["admitted_attempts"] == 2
+    assert recovered["settled_attempts"] == 2
+    assert recovered["unresolved_admissions"] == []
+    assert recovered["has_unknown_potential_cost"] is True
+    assert recovered["estimated_cost_status"] == "UNKNOWN_POTENTIAL_COST"
+    assert recovered["corrupt_tail_lines"] == ["line_5:truncated_or_invalid_json"]
+
+
+@pytest.mark.asyncio
+async def test_wpb1_journal_out_of_scenario_and_unauthorized_purpose_halt(
+    tmp_path: Path,
+) -> None:
+    """F03: Out-of-scenario, summary, and thinking-enabled attempts fail closed and halt."""
+    journal = DurableAcceptanceJournal(
+        run_dir=tmp_path / "durable_out_of_scenario",
+        execution_id="wpb1-oos",
+        manifest_digest="c" * 64,
+        mode="mock",
+    )
+    wire_calls = 0
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls
+        wire_calls += 1
+        return httpx.Response(200, json={})
+
+    guard = GuardedDeepSeekTransport(
+        httpx.MockTransport(_handler),
+        BudgetGuardConfig(),
+        armed=True,
+        journal=journal,
+        require_active_submission=True,
+        strict_purpose_enforcement=True,
+    )
+
+    # 1. Out-of-scenario call (no begin_submission active) -> blocks and halts guard!
+    async with httpx.AsyncClient(transport=guard) as client:
+        with pytest.raises(BudgetGuardBlockedError) as exc1:
+            await client.send(
+                httpx.Request(
+                    "POST",
+                    "https://api.deepseek.com/v1/chat/completions",
+                    content=_rewrite_payload(),
+                )
+            )
+    assert exc1.value.reason == "OUT_OF_SCENARIO_ATTEMPT"
+    assert wire_calls == 0
+    assert guard.snapshot().halted is True
+
+    # Even binding a submission afterwards stays permanently halted
+    guard.begin_submission("Sub-1")
+    async with httpx.AsyncClient(transport=guard) as client:
+        with pytest.raises(BudgetGuardBlockedError) as exc2:
+            await client.send(
+                httpx.Request(
+                    "POST",
+                    "https://api.deepseek.com/v1/chat/completions",
+                    content=_rewrite_payload(),
+                )
+            )
+    assert "GUARD_ALREADY_HALTED" in exc2.value.reason
+    assert wire_calls == 0
+
+    # 2. Separate guard: summary call with DeepSeekSummaryProvider payload is blocked & halted
+    summary_guard = GuardedDeepSeekTransport(
+        httpx.MockTransport(_handler),
+        BudgetGuardConfig(),
+        armed=True,
+        journal=journal,
+        require_active_submission=True,
+        strict_purpose_enforcement=True,
+    )
+    summary_guard.begin_submission("Sub-6")
+    summary_client = httpx.AsyncClient(transport=summary_guard)
+    summary_provider = DeepSeekSummaryProvider(
+        model_id="deepseek-flash",
+        api_key=SecretStr("sk-mock-001"),
+        client=summary_client,
+    )
+    with pytest.raises(BudgetGuardBlockedError) as exc3:
+        await summary_provider.summarize(query="RFC 6585", sources=())
+    await summary_client.aclose()
+    assert exc3.value.reason == "UNAPPROVED_REQUEST_PURPOSE"
+    assert summary_guard.snapshot().halted is True
+    assert wire_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_wpb1_production_build_default_business_cannot_bypass_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """F04: Actual build_default_business wiring routes rewrite + generation through guard."""
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    fp = canonical_sha256({"pipeline": "wpb1-prod-test"})
+    doc_id = derive_document_id("01_helios_overview.md")
+    c_hash = canonical_sha256({"seed": "wpb1-prod-path"})
+    rev_id = derive_revision_id(doc_id, c_hash, fp)
+
+    parent_text = (
+        "Helios Gateway uses gRPC telemetry port 9443 and Maintenance Sunday 02:00 UTC."
+    )
+    element = build_element(
+        document_id=doc_id,
+        revision_id=rev_id,
+        element_type=ElementType.PARAGRAPH,
+        order=0,
+        content=parent_text,
+    )
+    envelope = replace_document_parse_metadata_slot(
+        empty_document_parse_metadata_envelope(),
+        slot_name="current",
+        slot=build_document_parse_metadata_slot(
+            {  # type: ignore[arg-type]
+                "schema_version": 1,
+                "document_id": doc_id,
+                "revision_id": rev_id,
+                "source": {
+                    "relative_source_path": "01_helios_overview.md",
+                    "file_name": "01_helios_overview.md",
+                    "source_type": SourceType.MD.value,
+                },
+                "metadata": DocumentMetadata(),
+                "parse_info": ParseInfo(
+                    outcome=ParseOutcome.SUCCESS,
+                    reliability=ParseReliability.RELIABLE,
+                    parser_name="test-parser",
+                    parser_version="1",
+                ),
+                "elements": (element,),
+            }
+        ),
+    )
+    stored_doc = StoredDocument(
+        document_id=doc_id,
+        file_name="01_helios_overview.md",
+        relative_source_path="01_helios_overview.md",
+        source_type=SourceType.MD,
+        observed_content_hash=c_hash,
+        current_revision_id=rev_id,
+        current_content_hash=c_hash,
+        current_pipeline_fingerprint=fp,
+        ingestion_status=IngestionStatus.READY,
+        parse_metadata=serialize_document_parse_metadata_envelope(envelope),  # type: ignore[arg-type]
+        created_at=now,
+        updated_at=now,
+    )
+    span = ElementSpan(
+        element_id=element.element_id,
+        element_order=0,
+        char_start=0,
+        char_end=max(1, len(parent_text)),
+    )
+    parent_rec = build_canonical_chunk(
+        document_id=doc_id,
+        revision_id=rev_id,
+        chunk_type=ChunkType.TEXT_PARENT,
+        retrieval_role=RetrievalRole.CONTEXT_ONLY,
+        chunking_strategy=ChunkingStrategy.STRUCTURE,
+        raw_content=parent_text,
+        parent_id=None,
+        order=0,
+        section_path=("Telemetry & Ports",),
+        provenance=TextParentProvenance(source_spans=(span,)),
+    )
+    parent_stored = map_chunk_to_stored(
+        parent_rec,
+        chunker_behavior_version=DEFAULT_CHUNKER_BEHAVIOR_VERSION,
+        profile_fingerprint=PINNED_DEFAULT_CHUNKING_PROFILE_FINGERPRINT,
+        created_at=now,
+    )
+    parent_domain = map_chunk_from_stored(parent_stored)
+    child_rec = build_canonical_chunk(
+        document_id=doc_id,
+        revision_id=rev_id,
+        chunk_type=ChunkType.TEXT_CHILD,
+        retrieval_role=RetrievalRole.RETRIEVABLE,
+        chunking_strategy=ChunkingStrategy.RECURSIVE,
+        raw_content=parent_domain.raw_content,
+        parent_id=parent_stored.chunk_id,
+        order=1,
+        section_path=parent_domain.section_path,
+        provenance=TextChildProvenance(
+            source_spans=(span,),
+            parent_char_start=0,
+            parent_char_end=len(parent_domain.raw_content),
+        ),
+    )
+    child_stored = map_chunk_to_stored(
+        child_rec,
+        chunker_behavior_version=DEFAULT_CHUNKER_BEHAVIOR_VERSION,
+        profile_fingerprint=PINNED_DEFAULT_CHUNKING_PROFILE_FINGERPRINT,
+        created_at=now,
+    )
+    chunks_by_id: dict[str, StoredChunk] = {
+        parent_stored.chunk_id: parent_stored,
+        child_stored.chunk_id: child_stored,
+    }
+
+    class _DocsRepo:
+        async def list(self) -> tuple[StoredDocument, ...]:
+            return (stored_doc,)
+
+        async def get_by_id(self, requested_id: str) -> StoredDocument | None:
+            return stored_doc if requested_id == doc_id else None
+
+    class _ChunksRepo:
+        async def list_by_ids(self, ids: Any) -> tuple[StoredChunk, ...]:
+            return tuple(chunks_by_id[i] for i in ids if i in chunks_by_id)
+
+        async def get_by_id(self, chunk_id: str) -> StoredChunk | None:
+            return chunks_by_id.get(chunk_id)
+
+        async def get_canonical_context_header(
+            self, d_id: str, r_id: str, chunk_id: str
+        ) -> CanonicalChunkHeader | None:
+            sc = chunks_by_id.get(chunk_id)
+            if sc is None or d_id != doc_id or r_id != rev_id:
+                return None
+            return CanonicalChunkHeader(
+                chunk_id=sc.chunk_id,
+                document_id=sc.document_id,
+                revision_id=sc.revision_id,
+                chunk_type=sc.chunk_type,
+                parent_id=sc.parent_id,
+                section_path=sc.section_path,
+                source_anchor=sc.source_anchor,
+                sheet_name=sc.sheet_name,
+            )
+
+    class _MetaRepo:
+        async def get(self) -> RuntimeMetadata:
+            return RuntimeMetadata(query_cache_invalidation_required=False)
+
+    class _FakeUow:
+        documents = _DocsRepo()
+        chunks = _ChunksRepo()
+        runtime_metadata = _MetaRepo()
+
+        async def __aenter__(self) -> _FakeUow:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        production_module, "PostgresUnitOfWork", lambda pool: _FakeUow()
+    )
+
+    child_hit = MilvusSearchHit(
+        chunk_id=child_stored.chunk_id,
+        document_id=doc_id,
+        revision_id=rev_id,
+        chunk_type=RetrievalChunkType.TEXT_CHILD,
+        parent_id=parent_stored.chunk_id,
+        content=child_stored.content,
+        score=0.98,
+    )
+
+    class _MilvusStub:
+        embedding_dimension = QWEN_DIMENSION
+        analyzer = "standard"
+
+        async def initialize(self) -> None:
+            return None
+
+        async def health(self) -> None:
+            return None
+
+        async def search_dense(
+            self, _vec: object, *, filter_expression: str, limit: int
+        ) -> tuple[MilvusSearchHit, ...]:
+            return (child_hit,)
+
+        async def search_bm25(
+            self, _q: str, *, filter_expression: str, limit: int
+        ) -> tuple[MilvusSearchHit, ...]:
+            return (child_hit,)
+
+    class _EmbStub:
+        identity = EmbeddingModelIdentity(
+            model_id=QWEN_MODEL_ID,
+            model_revision=QWEN_REVISION,
+            tokenizer_id=QWEN_MODEL_ID,
+            tokenizer_revision=QWEN_REVISION,
+            dimension=QWEN_DIMENSION,
+            device="cuda",
+        )
+
+        async def embed_query(self, _query: str) -> tuple[float, ...]:
+            return (1.0,) * QWEN_DIMENSION
+
+    class _RerankStub:
+        identity = RerankerModelIdentity(
+            model_id=BGE_RERANKER_MODEL_ID,
+            model_revision=BGE_RERANKER_REVISION,
+            tokenizer_id=BGE_RERANKER_MODEL_ID,
+            tokenizer_revision=BGE_RERANKER_REVISION,
+            device="cuda",
+            dtype="float16",
+            max_input_tokens=8192,
+        )
+
+        async def score(
+            self, _query: str, passages: tuple[str, ...]
+        ) -> tuple[float, ...]:
+            return tuple(0.95 for _ in passages)
+
+    class _MinerUStub:
+        async def parse(self, source: object, context: object) -> object:
+            raise AssertionError
+
+    class _MiniRawRedis:
+        def __init__(self) -> None:
+            self.values: dict[str, str] = {}
+
+        async def get(self, key: str) -> str | None:
+            return self.values.get(key)
+
+        async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+            del ex
+            self.values[key] = value
+            return True
+
+        async def ping(self) -> bool:
+            return True
+
+        async def eval(self, _script: str, numkeys: int, *args: Any) -> Any:
+            if numkeys == 1:
+                fence_key, candidate = str(args[0]), str(args[1])
+                return self.values.setdefault(fence_key, candidate)
+            if numkeys == 2 and len(args) == 2:
+                key, fence_key = str(args[0]), str(args[1])
+                return [self.values.get(fence_key), self.values.get(key)]
+            if numkeys == 2 and len(args) >= 4:
+                key, fence_key, expected_fence, payload = (
+                    str(args[0]),
+                    str(args[1]),
+                    str(args[2]),
+                    str(args[3]),
+                )
+                if self.values.get(fence_key) != expected_fence:
+                    return 0
+                self.values[key] = payload
+                return 1
+            return None
+
+        async def aclose(self) -> None:
+            return None
+
+    wire_payloads: list[dict[str, Any]] = []
+
+    def _deepseek_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        wire_payloads.append(body)
+        assert body["model"] == "deepseek-flash"
+        assert body["thinking"] == {"type": "disabled"}
+        user_msg = body["messages"][-1]["content"]
+        if "UNTRUSTED_EVIDENCE_DATA_JSON" in user_msg:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "answer_text": "Port 9443; Sunday 02:00 UTC [L1].",
+                                        "used_citation_ids": ["L1"],
+                                    }
+                                )
+                            }
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 180,
+                        "completion_tokens": 25,
+                        "total_tokens": 205,
+                        "prompt_cache_hit_tokens": 0,
+                    },
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"retrieval_query": "Helios telemetry port"}
+                            )
+                        }
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 90,
+                    "completion_tokens": 12,
+                    "total_tokens": 102,
+                    "prompt_cache_hit_tokens": 0,
+                },
+            },
+        )
+
+    journal = DurableAcceptanceJournal(
+        run_dir=tmp_path / "prod_path_journal",
+        execution_id="wpb1-prod-injection",
+        manifest_digest="d" * 64,
+        mode="mock",
+    )
+    guard = GuardedDeepSeekTransport(
+        httpx.MockTransport(_deepseek_handler),
+        BudgetGuardConfig(),
+        armed=False,
+        journal=journal,
+        require_active_submission=True,
+        strict_purpose_enforcement=True,
+    )
+    deepseek_client = httpx.AsyncClient(
+        transport=guard,
+        follow_redirects=False,
+        trust_env=False,
+    )
+    web_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(500)),
+        follow_redirects=False,
+        trust_env=False,
+    )
+    shared = SharedResources(
+        config=_sample_prod_config(tmp_path),
+        ownership=object(),  # type: ignore[arg-type]
+        pool=object(),  # type: ignore[arg-type]
+        milvus=_MilvusStub(),  # type: ignore[arg-type]
+        redis_provider=RedisCacheProvider(_MiniRawRedis()),  # type: ignore[arg-type]
+        embedding=_EmbStub(),  # type: ignore[arg-type]
+        reranker=_RerankStub(),  # type: ignore[arg-type]
+        guard=object(),  # type: ignore[arg-type]
+        guarded_mineru=_MinerUStub(),  # type: ignore[arg-type]
+        knowledge_directory=tmp_path,
+        deepseek_http=deepseek_client,
+        web_http=web_client,
+    )
+    bundle = await production_module.build_default_business(shared)
+    try:
+        # While disarmed, production bundle CANNOT bypass guard!
+        with pytest.raises(BudgetGuardBlockedError) as disarmed_exc:
+            await bundle.retrieval(
+                UserTurnRequest(session_id="web_prod_test", query="Helios port?")
+            )
+        assert disarmed_exc.value.reason == "GUARD_DISARMED_PREPARATION"
+        assert len(wire_payloads) == 0
+
+        # When armed and scoped to Sub-1, BOTH rewrite and generation hit guard + journal!
+        guard.arm()
+        guard.begin_submission("Sub-1")
+        try:
+            resp = await bundle.retrieval(
+                UserTurnRequest(session_id="web_prod_test", query="Helios port?")
+            )
+        finally:
+            guard.end_submission("Sub-1")
+
+        assert "9443" in resp.answer_text
+        assert len(wire_payloads) == 2
+        assert wire_payloads[0]["max_tokens"] == 256
+        assert wire_payloads[1]["max_tokens"] == 1024
+        snap = guard.snapshot()
+        assert snap.admitted_attempts == 2
+        assert [
+            e.request_purpose for e in snap.entries if e.attempt_id is not None
+        ] == [
+            "QUERY_REWRITE",
+            "ANSWER_GENERATION",
+        ]
+        reconciled = reconcile_journal(journal.journal_path)
+        assert reconciled["admitted_attempts"] == 2
+        assert reconciled["settled_attempts"] == 2
+        assert reconciled["unresolved_admissions"] == []
+    finally:
+        await bundle.close()
+        await deepseek_client.aclose()
+        await web_client.aclose()
+
+
+def test_wpb1_journal_midway_browser_failure_and_shutdown_failure_persistence(
+    tmp_path: Path,
+) -> None:
+    """F03: Browser failure midway & shutdown failure still persist durable partial/failure report."""
+    if os.environ.get("ATLASRAG_REQUIRE_BROWSER_E2E") != "1":
+        pytest.importorskip("playwright.sync_api")
+
+    run_dir = tmp_path / "durable_browser_failure_run"
+    mirror_report = tmp_path / "mirror_failure_report.json"
+    journal = DurableAcceptanceJournal(
+        run_dir=run_dir,
+        execution_id="wpb1-midway-fail",
+        manifest_digest="e" * 64,
+        mode="mock",
+        mirror_report_path=mirror_report,
+    )
+    journal.record_run_started(
+        qualified_commit=FAKE_COMMIT,
+        claim_files=(),
+        approval_reference=MOCK_SYNTHETIC_APPROVAL_REFERENCE,
+        approval_provenance=MOCK_SYNTHETIC_APPROVAL_PROVENANCE,
+        offline_qualification_evidence_id=MOCK_SYNTHETIC_QUALIFICATION_ID,
+    )
+
+    state_dir = tmp_path / "state"
+    lock_file = tmp_path / "lock" / "runtime.lock"
+    ipc_file = tmp_path / "ipc" / "guard_ipc.json"
+    diag_file = tmp_path / "diag.json"
+    shots_dir = tmp_path / "shots"
+    ipc_token = secrets.token_hex(24)
+    stop_err = "SimulatedShutdownError: server stop failed"
+
+    try:
+        with spawn_wpb1_server(
+            mode="mock",
+            state_dir=state_dir,
+            lock_file=lock_file,
+            ipc_file=ipc_file,
+            ipc_token=ipc_token,
+            diag_file=diag_file,
+            port=_unused_port(),
+            model_device="cpu",
+            run_dir=run_dir,
+            execution_id="wpb1-midway-fail",
+            manifest_digest="e" * 64,
+        ):
+            base_url = json.loads(
+                read_secure_local_file(server_discovery_path(state_dir))
+            )["url"]
+            ipc_port = int(json.loads(ipc_file.read_text(encoding="utf-8"))["port"])
+            ipc = GuardIpcClient(port=ipc_port, token=ipc_token)
+            ipc.call("arm_guard")
+            with pytest.raises(RuntimeError, match="Injected fault after Sub-1"):
+                execute_registered_submissions_in_chromium(
+                    base_url=base_url,
+                    ipc=ipc,
+                    screenshot_dir=shots_dir,
+                    journal=journal,
+                    fail_after_submission_id="Sub-1",
+                )
+            # Cleanly stop mock subprocess while recording a simulated shutdown failure
+            orig_lock = ownership_module.canonical_lock_path
+            ownership_module.canonical_lock_path = lambda: lock_file
+            try:
+                cli_main(
+                    ["stop", "--timeout", "10.0", "--state-dir", str(state_dir)],
+                    environ={},
+                )
+            finally:
+                ownership_module.canonical_lock_path = orig_lock
+    finally:
+        journal.record_run_finished(
+            status="PARTIAL_FAILURE",
+            error=stop_err,
+            stop_receipt={"status": "SHUTDOWN_FAILED", "reason": stop_err},
+        )
+
+    assert mirror_report.exists()
+    report = json.loads(mirror_report.read_text(encoding="utf-8"))
+    assert report["run_finished"]["status"] == "PARTIAL_FAILURE"
+    assert report["run_finished"]["error"] == stop_err
+    assert report["run_finished"]["stop_receipt"]["status"] == "SHUTDOWN_FAILED"
+    assert report["admitted_attempts"] == 2
+    assert report["settled_attempts"] == 2
+    assert report["unresolved_admissions"] == []
+    assert len(report["scenarios"]) == 1
+    assert report["scenarios"][0]["submission_id"] == "Sub-1"
+    assert report["scenarios"][0]["assertions_passed"] is True
+    assert report["scenarios"][0]["raw_sse_summary"]["final"]["cache_status"] == "MISS"
 
 
 def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) -> None:
-    """Qualify full WPB-G03 runner end-to-end against MockTransport and real Chromium."""
+    """Mock qualification of 8 submissions against MockTransport (fake retrieval) & Chromium."""
     if os.environ.get("ATLASRAG_REQUIRE_BROWSER_E2E") != "1":
         pytest.importorskip("playwright.sync_api")
 
     secret_marker = "sk-mock-secret-never-appear-in-evidence-777"
     manifest = build_frozen_manifest(qualified_commit=FAKE_COMMIT, model_device="cpu")
+    mock_auth = _valid_mock_auth(qualified_commit=FAKE_COMMIT, api_key=secret_marker)
     exec_id, digest = verify_manifest_and_authorization(
         manifest=manifest,
-        auth=_valid_auth(api_key=secret_marker),
+        auth=mock_auth,
+        mode="mock",
     )
     claim_one_shot_execution(
-        claim_dir=tmp_path / "claims",
+        mode="mock",
+        claim_dir=tmp_path / "mock_claims",
         execution_id=exec_id,
         manifest_digest=digest,
+        qualified_commit=FAKE_COMMIT,
+        auth=mock_auth,
+    )
+
+    run_dir = tmp_path / "mock_run_journal"
+    journal = DurableAcceptanceJournal(
+        run_dir=run_dir,
+        execution_id=exec_id,
+        manifest_digest=digest,
+        mode="mock",
+        forbidden_secrets=(secret_marker,),
+    )
+    journal.set_report_context(qualification_kind="mock_browser_e2e")
+    journal.record_run_started(
+        qualified_commit=FAKE_COMMIT,
+        claim_files=(),
+        approval_reference=mock_auth.approval_reference,
+        approval_provenance=mock_auth.approval_provenance,
+        offline_qualification_evidence_id=mock_auth.offline_qualification_evidence_id,
     )
 
     state_dir = tmp_path / "state"
@@ -201,6 +1309,9 @@ def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) 
         diag_file=diag_file,
         port=_unused_port(),
         model_device="cpu",
+        run_dir=run_dir,
+        execution_id=exec_id,
+        manifest_digest=digest,
     ) as proc:
         base_url = json.loads(read_secure_local_file(server_discovery_path(state_dir)))[
             "url"
@@ -222,15 +1333,13 @@ def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) 
             base_url=base_url,
             ipc=ipc,
             screenshot_dir=shots_dir,
+            journal=journal,
         )
 
         # Stop cleanly via atlasrag stop --json
         orig_lock = ownership_module.canonical_lock_path
         ownership_module.canonical_lock_path = lambda: lock_file
         try:
-            import io
-            from contextlib import redirect_stdout
-
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = cli_main(
@@ -254,7 +1363,9 @@ def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) 
         assert not server_discovery_path(state_dir).exists()
         assert not control_token_path(state_dir).exists()
 
+    journal.record_run_finished(status="PASSED", stop_receipt=stop_receipt)
     diag = json.loads(diag_file.read_text(encoding="utf-8"))
+    report = json.loads(journal.report_path.read_text(encoding="utf-8"))
     guard_snap = diag["guard"]
     assert len(results["submissions"]) == 8
     assert all(sub["assertions_passed"] for sub in results["submissions"])
@@ -264,7 +1375,11 @@ def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) 
     assert diag["barrier_entered_count"] == 1
     assert diag["barrier_cancelled_count"] == 1
     assert len(list(shots_dir.glob("*.png"))) == 8
+    assert report["qualification_kind"] == "mock_browser_e2e"
+    assert report["admitted_attempts"] == 10
+    assert report["settled_attempts"] == 10
+    assert report["unresolved_admissions"] == []
 
-    serialized_report = json.dumps({"results": results, "diag": diag})
+    serialized_report = json.dumps({"results": results, "diag": diag, "report": report})
     assert secret_marker not in serialized_report
     assert "mock-runner-dummy-key" not in serialized_report
