@@ -12,6 +12,7 @@ export const MAX_PROGRESS_ITEMS = 64;
 export const MAX_RECENT_TURNS = 8;
 export const STATUS_POLL_INTERVAL_MS = 5000;
 export const STATUS_FETCH_TIMEOUT_MS = 3000;
+export const SESSION_FETCH_TIMEOUT_MS = 5000;
 export const MANUAL_REFRESH_COOLDOWN_MS = 1500;
 
 export const ALLOWED_SOURCE_TYPES = new Set(["PDF", "DOCX", "XLSX", "MD", "TXT"]);
@@ -341,6 +342,13 @@ export function createInvocationStreamValidator(expectedSessionId) {
 
       throw new Error(`Unsupported SSE event type '${eventName}'.`);
     },
+    requireTerminal() {
+      if (acceptedTraceId === null || !terminalSeen) {
+        throw new Error(
+          "Stream closed before a complete terminal final or error event was received."
+        );
+      }
+    },
   };
 }
 
@@ -464,11 +472,10 @@ export async function parseSseStream(stream, onEvent, options = {}) {
         pendingCr = false;
         await processLine(lineBuffer);
         lineBuffer = "";
-      } else if (lineBuffer.length > 0) {
-        await processLine(lineBuffer);
-        lineBuffer = "";
       }
-      await dispatchEvent();
+      if (lineBuffer.length > 0 || eventName !== "" || dataLines.length > 0) {
+        throw new Error("SSE stream ended with an unterminated event.");
+      }
     }
   };
 
@@ -903,12 +910,16 @@ export function createDemoController(deps = {}) {
   const doc = deps.document ?? document;
   const nowFn = deps.nowFn ?? (() => Date.now());
   const pollIntervalMs = deps.pollIntervalMs ?? STATUS_POLL_INTERVAL_MS;
+  const sessionTimeoutMs = deps.sessionTimeoutMs ?? SESSION_FETCH_TIMEOUT_MS;
   const refreshCooldownMs = deps.refreshCooldownMs ?? MANUAL_REFRESH_COOLDOWN_MS;
   const elements = deps.elements ?? {};
 
   // Strictly page-local memory (never sessionStorage/localStorage/cookies).
   let sessionId = null;
   let sessionEpoch = 0;
+  let sessionOpSeq = 0;
+  let sessionTransitionInFlight = false;
+  let pendingNewSessionPromise = null;
   let sessionSerialChain = Promise.resolve();
 
   let invocationSeq = 0;
@@ -933,7 +944,8 @@ export function createDemoController(deps = {}) {
       queryInFlight || !runtimeState.canQuery || !hasQuery;
     elements.cancelBtn.disabled = !queryInFlight;
     if (elements.newSessionBtn) {
-      elements.newSessionBtn.disabled = runtimeState.key === "shutting_down";
+      elements.newSessionBtn.disabled =
+        runtimeState.key === "shutting_down" || sessionTransitionInFlight;
     }
     if (elements.formHint) {
       if (!runtimeState.canQuery) {
@@ -1101,8 +1113,34 @@ export function createDemoController(deps = {}) {
     return next;
   };
 
+  const fetchSessionWithTimeout = async (url, init) => {
+    const controller = new AbortController();
+    let timerId = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      timerId = setTimeout(() => {
+        controller.abort();
+        reject(
+          new Error(
+            `SESSION_REQUEST_TIMEOUT: Session request timed out after ${sessionTimeoutMs} ms.`
+          )
+        );
+      }, sessionTimeoutMs);
+    });
+    try {
+      return await Promise.race([
+        fetchImpl(url, { ...init, signal: controller.signal }),
+        timeoutPromise,
+      ]);
+    } finally {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+    }
+  };
+
   const createServerSessionUnlocked = async () => {
-    const res = await fetchImpl("./api/v1/sessions", {
+    const myOpSeq = ++sessionOpSeq;
+    const res = await fetchSessionWithTimeout("./api/v1/sessions", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1110,6 +1148,9 @@ export function createDemoController(deps = {}) {
       },
       body: JSON.stringify({ client_kind: "web" }),
     });
+    if (disposed || myOpSeq !== sessionOpSeq) {
+      throw new Error("SESSION_SUPERSEDED: Session creation was superseded.");
+    }
     if (!res.ok) {
       let apiErr = null;
       try {
@@ -1122,6 +1163,9 @@ export function createDemoController(deps = {}) {
       );
     }
     const created = await res.json();
+    if (disposed || myOpSeq !== sessionOpSeq) {
+      throw new Error("SESSION_SUPERSEDED: Session creation was superseded.");
+    }
     if (
       !isPlainObject(created) ||
       typeof created.session_id !== "string" ||
@@ -1136,8 +1180,14 @@ export function createDemoController(deps = {}) {
     return sessionId;
   };
 
-  const ensureSession = () =>
+  const ensureSession = (expectedInvocationSeq = null) =>
     runSerializedSessionOp(async () => {
+      if (
+        disposed ||
+        (expectedInvocationSeq !== null && expectedInvocationSeq !== invocationSeq)
+      ) {
+        return null;
+      }
       if (sessionId) {
         return sessionId;
       }
@@ -1149,54 +1199,75 @@ export function createDemoController(deps = {}) {
       if (sessionEpoch === expectedEpoch && sessionId === staleId) {
         sessionId = null;
         sessionEpoch += 1;
+        sessionOpSeq += 1;
         renderSessionDisplay();
         syncButtons();
       }
     });
 
-  const newSession = () =>
-    runSerializedSessionOp(async () => {
-      // 1 & 2. Cancel active invocation and invalidate its UI ownership first.
-      invocationSeq += 1;
-      activeInvocationSeq = 0;
-      queryInFlight = false;
-      if (activeAbortController) {
-        const controller = activeAbortController;
-        activeAbortController = null;
-        controller.abort();
-      }
-      const oldId = sessionId;
-      sessionId = null;
-      sessionEpoch += 1;
-      renderSessionDisplay();
-      resetInvocationView();
-      syncButtons();
+  const newSession = () => {
+    if (pendingNewSessionPromise) {
+      return pendingNewSessionPromise;
+    }
 
-      // 3. Best-effort close old server session without touching Redis.
-      if (oldId) {
-        try {
-          await fetchImpl(
-            `./api/v1/sessions/${encodeURIComponent(oldId)}`,
-            {
-              method: "DELETE",
-              headers: { "X-AtlasRAG-Client": "web" },
-            }
+    // 1 & 2. Cancel active invocation and coalesce rapid New Session actions immediately.
+    invocationSeq += 1;
+    activeInvocationSeq = 0;
+    queryInFlight = false;
+    if (activeAbortController) {
+      const controller = activeAbortController;
+      activeAbortController = null;
+      controller.abort();
+    }
+    sessionTransitionInFlight = true;
+    sessionOpSeq += 1;
+    const oldId = sessionId;
+    sessionId = null;
+    sessionEpoch += 1;
+    renderSessionDisplay();
+    resetInvocationView();
+    syncButtons();
+
+    const transitionPromise = runSerializedSessionOp(async () => {
+      try {
+        // 3. Best-effort close old server session within bounded timeout without touching Redis.
+        if (oldId) {
+          try {
+            await fetchSessionWithTimeout(
+              `./api/v1/sessions/${encodeURIComponent(oldId)}`,
+              {
+                method: "DELETE",
+                headers: { "X-AtlasRAG-Client": "web" },
+              }
+            );
+          } catch {
+            // Best-effort close; server TTL remains authoritative.
+          }
+        }
+        if (disposed) {
+          return null;
+        }
+        // 4 & 5. Obtain a fresh server-issued web_* session.
+        return await createServerSessionUnlocked();
+      } catch (err) {
+        if (!disposed) {
+          showBanner(
+            `Unable to establish a new session: ${err?.message ?? "unknown error"}`,
+            "error"
           );
-        } catch {
-          // Best-effort close; server TTL remains authoritative.
+        }
+        return null;
+      } finally {
+        if (pendingNewSessionPromise === transitionPromise) {
+          pendingNewSessionPromise = null;
+          sessionTransitionInFlight = false;
+          syncButtons();
         }
       }
-
-      // 4 & 5. Obtain a fresh server-issued web_* session.
-      try {
-        await createServerSessionUnlocked();
-      } catch (err) {
-        showBanner(
-          `Unable to establish a new session: ${err?.message ?? "unknown error"}`,
-          "error"
-        );
-      }
     });
+    pendingNewSessionPromise = transitionPromise;
+    return transitionPromise;
+  };
 
   const refreshStatus = async ({ manual = false } = {}) => {
     if (disposed || pollInFlight) {
@@ -1335,12 +1406,84 @@ export function createDemoController(deps = {}) {
     let activeSessionId = null;
     let activeEpoch = null;
     let validator = null;
-    let streamSucceeded = false;
+    let pendingTerminal = null;
+
+    const commitTerminal = (terminal) => {
+      if (terminal.kind === "final") {
+        const fin = terminal.payload;
+        setQueryStateBadge("Completed", "status-completed");
+        showBanner("");
+        if (elements.traceIdDisplay) {
+          elements.traceIdDisplay.textContent = fin.trace_id;
+        }
+        if (elements.cacheStatusDisplay) {
+          elements.cacheStatusDisplay.textContent = fin.cache_status;
+        }
+        if (elements.elapsedMsDisplay) {
+          elements.elapsedMsDisplay.textContent = `${fin.elapsed_ms.toFixed(1)} ms`;
+        }
+        setCacheNote(fin.cache_status);
+        appendProgressItem(
+          `FINAL: cache_status=${fin.cache_status} elapsed=${fin.elapsed_ms.toFixed(1)} ms`
+        );
+        if (elements.answerBody) {
+          elements.answerBody.className = "answer-body";
+          renderMarkdownInto(
+            elements.answerBody,
+            fin.response.answer_text,
+            fin.response.citations,
+            doc,
+            (citationId) => {
+              const target = doc.getElementById(`cite-${citationId}`);
+              if (target) {
+                for (const el of doc.querySelectorAll(".citation-item.highlighted")) {
+                  el.classList.remove("highlighted");
+                }
+                target.classList.add("highlighted");
+                target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              }
+            }
+          );
+        }
+        if (elements.localCitationsList && elements.webCitationsList) {
+          renderCitationsInto(
+            elements.localCitationsList,
+            elements.webCitationsList,
+            fin.response.citations,
+            doc
+          );
+        }
+        recordTurn({
+          state: "Completed",
+          sessionId: fin.session_id,
+          cacheStatus: fin.cache_status,
+          elapsedMs: fin.elapsed_ms,
+          traceId: fin.trace_id,
+          queryPreview: rawQuery.slice(0, 48),
+        });
+      } else if (terminal.kind === "error") {
+        const errEv = terminal.payload;
+        if (errEv.trace_id && elements.traceIdDisplay) {
+          elements.traceIdDisplay.textContent = errEv.trace_id;
+        }
+        setQueryStateBadge("Failed", "status-failed");
+        showBanner(`${errEv.error_code}: ${errEv.message}`, "error");
+        appendProgressItem(`ERROR: ${errEv.error_code}`);
+        recordTurn({
+          state: "Failed",
+          sessionId: activeSessionId,
+          cacheStatus: null,
+          elapsedMs: null,
+          traceId: errEv.trace_id ?? "—",
+          queryPreview: rawQuery.slice(0, 48),
+        });
+      }
+    };
 
     try {
-      activeSessionId = await ensureSession();
+      activeSessionId = await ensureSession(mySeq);
       activeEpoch = sessionEpoch;
-      if (mySeq !== invocationSeq || activeEpoch !== sessionEpoch) {
+      if (!activeSessionId || mySeq !== invocationSeq || activeEpoch !== sessionEpoch) {
         return;
       }
 
@@ -1407,7 +1550,7 @@ export function createDemoController(deps = {}) {
 
       await parseSseStream(response.body, async (eventName, dataText) => {
         if (!isOwner(activeEpoch)) {
-          return;
+          throw new DOMException("Aborted", "AbortError");
         }
         const checked = validator.acceptEvent(eventName, dataText);
         if (checked.kind === "accepted") {
@@ -1423,83 +1566,16 @@ export function createDemoController(deps = {}) {
           appendProgressItem(
             `${ev.stage}: ${ev.status} (attempt ${ev.attempt}${ev.degraded ? ", degraded" : ""})`
           );
-        } else if (checked.kind === "final") {
-          const fin = checked.payload;
-          streamSucceeded = true;
-          setQueryStateBadge("Completed", "status-completed");
-          showBanner("");
-          if (elements.traceIdDisplay) {
-            elements.traceIdDisplay.textContent = fin.trace_id;
-          }
-          if (elements.cacheStatusDisplay) {
-            elements.cacheStatusDisplay.textContent = fin.cache_status;
-          }
-          if (elements.elapsedMsDisplay) {
-            elements.elapsedMsDisplay.textContent = `${fin.elapsed_ms.toFixed(1)} ms`;
-          }
-          setCacheNote(fin.cache_status);
-          appendProgressItem(
-            `FINAL: cache_status=${fin.cache_status} elapsed=${fin.elapsed_ms.toFixed(1)} ms`
-          );
-          if (elements.answerBody) {
-            elements.answerBody.className = "answer-body";
-            renderMarkdownInto(
-              elements.answerBody,
-              fin.response.answer_text,
-              fin.response.citations,
-              doc,
-              (citationId) => {
-                const target = doc.getElementById(`cite-${citationId}`);
-                if (target) {
-                  for (const el of doc.querySelectorAll(".citation-item.highlighted")) {
-                    el.classList.remove("highlighted");
-                  }
-                  target.classList.add("highlighted");
-                  target.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                }
-              }
-            );
-          }
-          if (elements.localCitationsList && elements.webCitationsList) {
-            renderCitationsInto(
-              elements.localCitationsList,
-              elements.webCitationsList,
-              fin.response.citations,
-              doc
-            );
-          }
-          recordTurn({
-            state: "Completed",
-            sessionId: fin.session_id,
-            cacheStatus: fin.cache_status,
-            elapsedMs: fin.elapsed_ms,
-            traceId: fin.trace_id,
-            queryPreview: rawQuery.slice(0, 48),
-          });
-        } else if (checked.kind === "error") {
-          const errEv = checked.payload;
-          streamSucceeded = true;
-          if (errEv.trace_id && elements.traceIdDisplay) {
-            elements.traceIdDisplay.textContent = errEv.trace_id;
-          }
-          setQueryStateBadge("Failed", "status-failed");
-          showBanner(`${errEv.error_code}: ${errEv.message}`, "error");
-          appendProgressItem(`ERROR: ${errEv.error_code}`);
-          recordTurn({
-            state: "Failed",
-            sessionId: activeSessionId,
-            cacheStatus: null,
-            elapsedMs: null,
-            traceId: errEv.trace_id ?? "—",
-            queryPreview: rawQuery.slice(0, 48),
-          });
+        } else if (checked.kind === "final" || checked.kind === "error") {
+          // Hold terminal outcome until EOF validates cleanly with zero trailing protocol defects.
+          pendingTerminal = checked;
         }
       });
 
       if (!isOwner(activeEpoch)) {
         return;
       }
-      if (!streamSucceeded && !validator.hasTerminal) {
+      if (!pendingTerminal || !validator.hasTerminal) {
         setQueryStateBadge("Failed", "status-failed");
         showBanner(
           "STREAM_INTERRUPTED: Stream closed before a terminal final or error event was received.",
@@ -1514,7 +1590,10 @@ export function createDemoController(deps = {}) {
           traceId: validator.traceId ?? "—",
           queryPreview: rawQuery.slice(0, 48),
         });
+        return;
       }
+      validator.requireTerminal();
+      commitTerminal(pendingTerminal);
     } catch (error) {
       if (
         error?.name === "AbortError" ||
@@ -1623,6 +1702,9 @@ export function createDemoController(deps = {}) {
   const dispose = () => {
     disposed = true;
     invocationSeq += 1;
+    sessionOpSeq += 1;
+    pendingNewSessionPromise = null;
+    sessionTransitionInFlight = false;
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;

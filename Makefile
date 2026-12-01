@@ -99,7 +99,11 @@ test-stage12:
 	uv run --frozen pytest tests/stage12 -q
 
 test-stage12-browser:
-	ATLASRAG_REQUIRE_BROWSER_E2E=1 uv run --frozen pytest tests/stage12/test_web_browser_e2e.py -v
+	@if [ -n "$$STAGE12_PYTHON" ]; then \
+		ATLASRAG_REQUIRE_BROWSER_E2E=1 "$$STAGE12_PYTHON" -m pytest tests/stage12/test_web_browser_e2e.py -v -s; \
+	else \
+		ATLASRAG_REQUIRE_BROWSER_E2E=1 uv run --frozen pytest tests/stage12/test_web_browser_e2e.py -v -s; \
+	fi
 
 test-stage12-integration:
 	scripts/stage12_verify.sh --integration-only

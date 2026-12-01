@@ -324,7 +324,17 @@ def test_stage12_ci_uses_isolated_real_services_and_cleanup(tmp_path: Path) -> N
         SETUP_GO_REFERENCE,
     ):
         assert reference in stage12
+    assert 'PLAYWRIGHT_VERSION: "1.60.0"' in stage12
+    assert (
+        'uv pip install --python .venv/bin/python --target "${PLAYWRIGHT_SITE}"'
+        in stage12
+    )
+    assert "playwright install --with-deps chromium" in stage12
+    assert "node --version" in stage12
+    assert "make test-stage12-js" in stage12
+    assert "make test-stage12-browser" in stage12
     assert "make test-stage12-integration" in stage12
+    assert stage12.count('ATLASRAG_REQUIRE_BROWSER_E2E: "1"') >= 2
     assert (
         "COMPOSE_PROJECT_NAME: atlasrag-stage12-ci-${{ github.run_id }}-"
         "${{ github.run_attempt }}"
@@ -339,6 +349,7 @@ def test_stage12_ci_uses_isolated_real_services_and_cleanup(tmp_path: Path) -> N
     )
     assert "postgres redis etcd minio milvus" in verify_script
     assert "scripts/stage12_verify.sh --integration-only" in makefile
+    assert "run_stage12_python" in verify_script
     assert "FLUSHDB" not in verify_script
     assert "FLUSHALL" not in verify_script
 

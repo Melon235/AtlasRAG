@@ -42,6 +42,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture(scope="module", autouse=True)
 def _require_stage12_ownership() -> None:
     verify_stage10_service_ownership()
+    if os.environ.get("ATLASRAG_REQUIRE_BROWSER_E2E") == "1":
+        importlib.import_module("playwright.sync_api")
 
 
 GUIDE_SYNTHETIC = (
@@ -401,66 +403,186 @@ async def test_s12_e2e_web_demo_serving_static_assets_sse_and_redis_cache_isolat
 
                     # 5. Optional real headless Chromium drive against live PG/Milvus/Redis server when required.
                     if os.environ.get("ATLASRAG_REQUIRE_BROWSER_E2E") == "1":
-                        sync_playwright = importlib.import_module(
-                            "playwright.sync_api"
-                        ).sync_playwright
+                        pw_mod = importlib.import_module("playwright.sync_api")
+                        sync_playwright = pw_mod.sync_playwright
+                        pw_version = importlib.import_module(
+                            "importlib.metadata"
+                        ).version("playwright")
 
                         with sync_playwright() as pw:
                             browser = pw.chromium.launch(headless=True)
-                            page = browser.new_page()
+                            print(
+                                f"Stage 12 integration browser: playwright={pw_version} chromium={browser.version}"
+                            )
+                            context = browser.new_context()
+                            page_a = context.new_page()
+                            page_b = context.new_page()
                             console_errors: list[str] = []
                             page_errors: list[str] = []
-                            page.on(
-                                "console",
-                                lambda msg: (
-                                    console_errors.append(msg.text)
-                                    if msg.type == "error"
-                                    else None
-                                ),
+                            for pg in (page_a, page_b):
+                                pg.on(
+                                    "console",
+                                    lambda msg: (
+                                        console_errors.append(msg.text)
+                                        if msg.type == "error"
+                                        else None
+                                    ),
+                                )
+                                pg.on(
+                                    "pageerror",
+                                    lambda exc: page_errors.append(str(exc)),
+                                )
+
+                            query_q = "Explain zephyrite-token-stage12"
+
+                            # Page A / Session A: Q -> MISS, exact Q -> HIT
+                            page_a.goto(base_url, wait_until="networkidle")
+                            page_a.wait_for_function(
+                                "() => document.querySelector('#runtime-badge')?.textContent?.trim() === 'Ready' && document.querySelector('#session-id-display')?.textContent?.startsWith('web_')"
                             )
-                            page.on(
-                                "pageerror", lambda exc: page_errors.append(str(exc))
-                            )
-                            page.goto(base_url, wait_until="networkidle")
-                            page.wait_for_function(
-                                "() => document.querySelector('#runtime-badge')?.textContent?.trim() === 'Ready'"
-                            )
-                            page.fill("#query-input", "Explain zephyrite-token-stage12")
-                            page.click("#submit-btn")
-                            page.wait_for_function(
+                            session_a = page_a.locator(
+                                "#session-id-display"
+                            ).inner_text()
+                            page_a.fill("#query-input", query_q)
+                            page_a.click("#submit-btn")
+                            page_a.wait_for_function(
                                 "() => document.querySelector('#query-state-badge')?.textContent?.trim() === 'Completed'"
                             )
                             assert (
-                                page.locator("#cache-status-display").inner_text()
+                                page_a.locator("#session-id-display").inner_text()
+                                == session_a
+                            )
+                            assert (
+                                page_a.locator("#cache-status-display").inner_text()
                                 == "MISS"
                             )
-                            first_trace = page.locator("#trace-id-display").inner_text()
+                            trace_a1 = page_a.locator("#trace-id-display").inner_text()
                             assert "L1" in (
-                                page.locator("#local-citations-list").inner_text()
+                                page_a.locator("#local-citations-list").inner_text()
                             )
-                            gen_after_browser_miss = int(
-                                (diag_dir / "gen_calls").read_text()
+                            assert "guide.md" in (
+                                page_a.locator("#local-citations-list").inner_text()
                             )
-                            assert gen_after_browser_miss > gen_after_s2_miss
-                            page.click("#submit-btn")
-                            page.wait_for_function(
+                            gen_after_a_miss = int((diag_dir / "gen_calls").read_text())
+                            assert gen_after_a_miss > gen_after_s2_miss
+
+                            page_a.click("#submit-btn")
+                            page_a.wait_for_function(
                                 """(prevTrace) => {
                                     const badge = document.querySelector('#query-state-badge')?.textContent?.trim();
                                     const trace = document.querySelector('#trace-id-display')?.textContent?.trim();
                                     return badge === 'Completed' && trace && trace !== prevTrace;
                                 }""",
-                                arg=first_trace,
+                                arg=trace_a1,
                             )
                             assert (
-                                page.locator("#cache-status-display").inner_text()
+                                page_a.locator("#session-id-display").inner_text()
+                                == session_a
+                            )
+                            assert (
+                                page_a.locator("#cache-status-display").inner_text()
                                 == "HIT"
+                            )
+                            trace_a2 = page_a.locator("#trace-id-display").inner_text()
+                            assert trace_a2 != trace_a1
+                            assert "L1" in (
+                                page_a.locator("#local-citations-list").inner_text()
+                            )
+                            assert "guide.md" in (
+                                page_a.locator("#local-citations-list").inner_text()
                             )
                             assert (
                                 int((diag_dir / "gen_calls").read_text())
-                                == gen_after_browser_miss
+                                == gen_after_a_miss
                             )
+                            progress_a_hit = page_a.locator(
+                                "#progress-list li"
+                            ).all_text_contents()
+                            assert not any(
+                                st in item
+                                for item in progress_a_hit
+                                for st in ("DENSE", "BM25", "RERANKER", "ANSWER")
+                            )
+
+                            # Page B / Session B (second real browser tab): exact Q -> MISS, exact Q -> HIT
+                            page_b.goto(base_url, wait_until="networkidle")
+                            page_b.wait_for_function(
+                                "() => document.querySelector('#runtime-badge')?.textContent?.trim() === 'Ready' && document.querySelector('#session-id-display')?.textContent?.startsWith('web_')"
+                            )
+                            session_b = page_b.locator(
+                                "#session-id-display"
+                            ).inner_text()
+                            assert session_b != session_a
+                            assert (
+                                page_a.locator("#session-id-display").inner_text()
+                                == session_a
+                            )
+
+                            page_b.fill("#query-input", query_q)
+                            page_b.click("#submit-btn")
+                            page_b.wait_for_function(
+                                "() => document.querySelector('#query-state-badge')?.textContent?.trim() === 'Completed'"
+                            )
+                            assert (
+                                page_b.locator("#session-id-display").inner_text()
+                                == session_b
+                            )
+                            assert (
+                                page_b.locator("#cache-status-display").inner_text()
+                                == "MISS"
+                            )
+                            trace_b1 = page_b.locator("#trace-id-display").inner_text()
+                            assert trace_b1 not in {trace_a1, trace_a2}
+                            assert "L1" in (
+                                page_b.locator("#local-citations-list").inner_text()
+                            )
+                            assert "guide.md" in (
+                                page_b.locator("#local-citations-list").inner_text()
+                            )
+                            gen_after_b_miss = int((diag_dir / "gen_calls").read_text())
+                            assert gen_after_b_miss > gen_after_a_miss
+
+                            page_b.click("#submit-btn")
+                            page_b.wait_for_function(
+                                """(prevTrace) => {
+                                    const badge = document.querySelector('#query-state-badge')?.textContent?.trim();
+                                    const trace = document.querySelector('#trace-id-display')?.textContent?.trim();
+                                    return badge === 'Completed' && trace && trace !== prevTrace;
+                                }""",
+                                arg=trace_b1,
+                            )
+                            assert (
+                                page_b.locator("#session-id-display").inner_text()
+                                == session_b
+                            )
+                            assert (
+                                page_b.locator("#cache-status-display").inner_text()
+                                == "HIT"
+                            )
+                            trace_b2 = page_b.locator("#trace-id-display").inner_text()
+                            assert trace_b2 not in {trace_a1, trace_a2, trace_b1}
+                            assert "L1" in (
+                                page_b.locator("#local-citations-list").inner_text()
+                            )
+                            assert "guide.md" in (
+                                page_b.locator("#local-citations-list").inner_text()
+                            )
+                            assert (
+                                int((diag_dir / "gen_calls").read_text())
+                                == gen_after_b_miss
+                            )
+                            progress_b_hit = page_b.locator(
+                                "#progress-list li"
+                            ).all_text_contents()
+                            assert not any(
+                                st in item
+                                for item in progress_b_hit
+                                for st in ("DENSE", "BM25", "RERANKER", "ANSWER")
+                            )
+
                             assert console_errors == []
                             assert page_errors == []
+                            context.close()
                             browser.close()
 
             await asyncio.to_thread(_exercise_web_demo)
@@ -486,6 +608,9 @@ async def test_s12_e2e_web_demo_serving_static_assets_sse_and_redis_cache_isolat
             )
             try:
                 keys = await redis_client.keys("atlasrag:query:*")
-                assert len(keys) >= 2
+                min_keys = (
+                    4 if os.environ.get("ATLASRAG_REQUIRE_BROWSER_E2E") == "1" else 2
+                )
+                assert len(keys) >= min_keys
             finally:
                 await redis_client.aclose()

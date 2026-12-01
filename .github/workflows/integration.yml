@@ -627,7 +627,36 @@ jobs:
           test "$(git -C "${minio_source}" rev-parse HEAD)" = "${MINIO_COMMIT}"
           (cd "${minio_source}" && minio_ldflags="$(MINIO_RELEASE=RELEASE go run buildscripts/gen-ldflags.go "${MINIO_RELEASE_TIMESTAMP}")" && CGO_ENABLED=0 go build -tags kqueue -trimpath --ldflags "${minio_ldflags}" -o "${minio_image_context}/minio")
           docker build --file deploy/local/minio-ci.Dockerfile --tag "${MINIO_TARGET}" "${minio_image_context}"
+      - name: Prepare isolated test-only Playwright 1.60.0 and Chromium
+        env:
+          PLAYWRIGHT_VERSION: "1.60.0"
+          PLAYWRIGHT_SITE: "${{ runner.temp }}/playwright-site"
+        run: |
+          node --version
+          test -n "${PLAYWRIGHT_SITE}"
+          uv pip install --python .venv/bin/python --target "${PLAYWRIGHT_SITE}" "playwright==${PLAYWRIGHT_VERSION}"
+          PYTHONPATH="${PWD}/src:${PWD}/tests:${PWD}:${PLAYWRIGHT_SITE}" .venv/bin/python -m playwright install --with-deps chromium
+          PYTHONPATH="${PWD}/src:${PWD}/tests:${PWD}:${PLAYWRIGHT_SITE}" .venv/bin/python -c '
+          import importlib.metadata, sys
+          from playwright.sync_api import sync_playwright
+          pw_ver = importlib.metadata.version("playwright")
+          assert pw_ver == "1.60.0", f"Expected playwright==1.60.0, got {pw_ver}"
+          with sync_playwright() as p:
+              b = p.chromium.launch(headless=True)
+              print(f"Verified Stage 12 browser toolchain: python={sys.version.split()[0]} playwright={pw_ver} chromium={b.version}")
+              b.close()
+          '
+      - name: Verify Stage 12 JS unit and strict SSE/session tests
+        run: make test-stage12-js
+      - name: Verify Stage 12 mandatory offline headless Chromium browser tests
+        env:
+          ATLASRAG_REQUIRE_BROWSER_E2E: "1"
+          PYTHONPATH: "${{ github.workspace }}/src:${{ github.workspace }}/tests:${{ github.workspace }}:${{ runner.temp }}/playwright-site"
+        run: make test-stage12-browser
       - name: Verify Stage 12 lightweight Web Demo integration
+        env:
+          ATLASRAG_REQUIRE_BROWSER_E2E: "1"
+          PYTHONPATH: "${{ github.workspace }}/src:${{ github.workspace }}/tests:${{ github.workspace }}:${{ runner.temp }}/playwright-site"
         run: make test-stage12-integration
       - name: Print logs on failure
         if: failure()

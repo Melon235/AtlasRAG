@@ -26,12 +26,27 @@ if [[ ! -d "${repository_root}/.venv" && -d "${repository_root}/../../.venv" && 
     export UV_PROJECT_ENVIRONMENT="${repository_root}/../../.venv"
 fi
 
-stage12_python=${STAGE12_PYTHON:-${UV_PROJECT_ENVIRONMENT:-${repository_root}/.venv}/bin/python}
+stage12_python_override=${STAGE12_PYTHON:-}
+stage12_python=${stage12_python_override:-${UV_PROJECT_ENVIRONMENT:-${repository_root}/.venv}/bin/python}
 if [[ ! -x "${stage12_python}" ]]; then
     stage12_python=python3
 fi
 
 export PYTHONPATH="${repository_root}/src:${repository_root}/tests:${repository_root}${PYTHONPATH:+:${PYTHONPATH}}"
+
+run_stage12_python() {
+    if [[ -n "${stage12_python_override}" ]]; then
+        (
+            set -a
+            # shellcheck disable=SC1090
+            source "${meta_env_file}"
+            set +a
+            "${stage12_python}" "$@"
+        )
+    else
+        uv run --env-file "${meta_env_file}" --frozen --offline "$@"
+    fi
+}
 
 COMPOSE_FILE=${COMPOSE_FILE:-deploy/local/compose.yaml}
 runtime_dir=$(mktemp -d "${TMPDIR:-/tmp}/atlasrag-stage12.XXXXXX")
@@ -139,12 +154,10 @@ for svc, var in mapping.items():
 ' "${containers_json}")"
 
 # 5) Wait for PostgreSQL then establish positive per-service ownership markers.
-uv run --env-file "${meta_env_file}" --frozen --offline \
-    python scripts/wait_for_postgres.py
-uv run --env-file "${meta_env_file}" --frozen --offline \
-    python scripts/stage10_isolation.py establish --meta "${meta_file}"
+run_stage12_python scripts/wait_for_postgres.py
+run_stage12_python scripts/stage10_isolation.py establish --meta "${meta_file}"
 
-# 6) Execute real Stage 12 Web Demo E2E integration suite.
+# 6) Execute real Stage 12 Web Demo E2E integration suite through the same Python environment.
 ATLASRAG_RUN_INTEGRATION=1 \
 ATLASRAG_STAGE10B_ISOLATED=1 \
 ATLASRAG_STAGE10B_RUN_ID="${meta_run_id}" \
@@ -156,11 +169,8 @@ ATLASRAG_STAGE10B_MILVUS_CONTAINER="${cid_milvus}" \
 ATLASRAG_STAGE10B_ETCD_CONTAINER="${cid_etcd}" \
 ATLASRAG_STAGE10B_MINIO_CONTAINER="${cid_minio}" \
 ATLASRAG_STAGE10B_ENV_FILE="${meta_env_file}" \
-uv run \
-    --env-file "${meta_env_file}" \
-    --frozen \
-    --offline \
-    pytest \
+run_stage12_python -m pytest \
     tests/integration/test_stage12_web_demo_e2e.py \
     -m integration \
-    -v
+    -v \
+    -s

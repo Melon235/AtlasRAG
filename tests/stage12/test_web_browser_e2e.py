@@ -254,6 +254,12 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
+            pw_version = importlib.import_module("importlib.metadata").version(
+                "playwright"
+            )
+            print(
+                f"Stage 12 browser test: playwright={pw_version} chromium={browser.version}"
+            )
             context = browser.new_context()
             try:
                 page_a = context.new_page()

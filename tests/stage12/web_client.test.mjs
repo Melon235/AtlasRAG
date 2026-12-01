@@ -680,3 +680,386 @@ test("createDemoController handles 404 SESSION_NOT_FOUND without auto-replay and
     controller.dispose();
   }
 });
+
+function makeTestControllerHarness(fetchImpl, options = {}) {
+  const doc = makeFakeDoc();
+  const makeEl = () => doc.createElement("div");
+  const elements = {
+    runtimeBadge: makeEl(),
+    runtimeDetail: makeEl(),
+    dependenciesRow: makeEl(),
+    sessionIdDisplay: makeEl(),
+    newSessionBtn: makeEl(),
+    refreshStatusBtn: makeEl(),
+    queryForm: makeEl(),
+    queryInput: makeEl(),
+    charCount: makeEl(),
+    filterFileName: makeEl(),
+    filterSourceType: makeEl(),
+    filterSheetName: makeEl(),
+    clearFiltersBtn: makeEl(),
+    submitBtn: makeEl(),
+    cancelBtn: makeEl(),
+    formHint: makeEl(),
+    queryStateBadge: makeEl(),
+    traceIdDisplay: makeEl(),
+    cacheStatusDisplay: makeEl(),
+    elapsedMsDisplay: makeEl(),
+    cacheNote: makeEl(),
+    invocationBanner: makeEl(),
+    progressList: makeEl(),
+    answerBody: makeEl(),
+    localCitationsList: makeEl(),
+    webCitationsList: makeEl(),
+    recentTurnsBody: makeEl(),
+  };
+  const controller = createDemoController({
+    document: doc,
+    elements,
+    fetchImpl,
+    pollIntervalMs: 60000,
+    sessionTimeoutMs: options.sessionTimeoutMs ?? 500,
+  });
+  return { doc, elements, controller };
+}
+
+function okStatusResponse() {
+  return new Response(
+    JSON.stringify({
+      mode: "SERVING",
+      ready: true,
+      knowledge_verified: true,
+      active_queries: 0,
+      dependencies: {
+        postgres: "HEALTHY",
+        milvus: "HEALTHY",
+        redis: "HEALTHY",
+        searxng: "HEALTHY",
+        embedding: "HEALTHY",
+        reranker: "HEALTHY",
+      },
+      query_cache: "ACTIVE",
+      pipeline_fingerprint: "p",
+      runtime_fingerprint: "r",
+      checked_at: "2026-11-30T00:00:00Z",
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } }
+  );
+}
+
+test("WPA-F02: strict SSE parser & terminal commit regressions (cases 1-10)", async () => {
+  // 1-6 direct parser + validator protocol cases.
+  const validEvents = [];
+  await parseSseStream(
+    streamFromChunks([
+      'event: accepted\ndata: {"trace_id":"t1","session_id":"web_1"}\n\n',
+      'event: final\ndata: {"trace_id":"t1","session_id":"web_1","cache_status":"HIT","elapsed_ms":1.0,"response":{"answer_text":"OK","citations":[]}}\n\n',
+    ]),
+    (n, d) => validEvents.push({ n, d })
+  );
+  assert.equal(validEvents.length, 2);
+
+  // Case 2: valid JSON on final line, missing terminating blank line -> NOT dispatched and rejected.
+  const missingBlankEvents = [];
+  await assert.rejects(
+    () =>
+      parseSseStream(
+        streamFromChunks([
+          'event: accepted\ndata: {"trace_id":"t1","session_id":"web_1"}\n\n',
+          'event: final\ndata: {"trace_id":"t1","session_id":"web_1","cache_status":"HIT","elapsed_ms":1.0,"response":{"answer_text":"OK","citations":[]}}\n',
+        ]),
+        (n, d) => missingBlankEvents.push({ n, d })
+      ),
+    /unterminated/i
+  );
+  assert.equal(missingBlankEvents.length, 1);
+
+  // Case 3: EOF during final JSON payload.
+  const midJsonEvents = [];
+  await assert.rejects(
+    () =>
+      parseSseStream(
+        streamFromChunks([
+          'event: accepted\ndata: {"trace_id":"t1","session_id":"web_1"}\n\n',
+          'event: final\ndata: {"trace_id":"t1"',
+        ]),
+        (n, d) => midJsonEvents.push({ n, d })
+      ),
+    /unterminated/i
+  );
+  assert.equal(midJsonEvents.length, 1);
+
+  // Controller-level regressions across cases 2, 3, 4, 5, 6, 7, 8, 9, 10.
+  let mode = "hit";
+  let releaseCancelDuringTerminal;
+  const { elements, controller } = makeTestControllerHarness(async (url, init = {}) => {
+    if (url.startsWith("./api/v1/status")) {
+      return okStatusResponse();
+    }
+    if (url === "./api/v1/sessions" && init.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          session_id: "web_000000000000000000000000000000aa",
+          client_kind: "web",
+          created_at: "2026-11-30T00:00:00Z",
+          expires_at: "2026-11-30T01:00:00Z",
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (url === "./api/v1/query/stream") {
+      const sid = JSON.parse(init.body).session_id;
+      const accepted = `event: accepted\ndata: {"trace_id":"t_${mode}","session_id":"${sid}"}\n\n`;
+      const finalOk = `event: final\ndata: {"trace_id":"t_${mode}","session_id":"${sid}","cache_status":"MISS","elapsed_ms":5.0,"response":{"answer_text":"SHOULD_NOT_COMMIT","citations":[]}}\n\n`;
+      if (mode === "missing_blank") {
+        return new Response(
+          streamFromChunks([
+            accepted,
+            `event: final\ndata: {"trace_id":"t_${mode}","session_id":"${sid}","cache_status":"MISS","elapsed_ms":5.0,"response":{"answer_text":"NO_BLANK","citations":[]}}\n`,
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (mode === "eof_mid_json") {
+        return new Response(
+          streamFromChunks([accepted, `event: final\ndata: {"trace_id":"t_${mode}`]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (mode === "dup_final") {
+        return new Response(streamFromChunks([accepted, finalOk, finalOk]), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      if (mode === "progress_after_final") {
+        return new Response(
+          streamFromChunks([
+            accepted,
+            finalOk,
+            `event: progress\ndata: {"trace_id":"t_${mode}","stage":"ANSWER","status":"SUCCESS","attempt":1,"degraded":false}\n\n`,
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (mode === "trailing_malformed") {
+        return new Response(
+          streamFromChunks([accepted, finalOk, `data: {broken trailing`]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      if (mode === "network_after_final") {
+        let step = 0;
+        const stream = new ReadableStream({
+          pull(ctrl) {
+            if (step === 0) {
+              step = 1;
+              ctrl.enqueue(new TextEncoder().encode(accepted + finalOk));
+            } else {
+              ctrl.error(new Error("TCP connection reset after final"));
+            }
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      if (mode === "cancel_during_terminal") {
+        const stream = new ReadableStream({
+          start(ctrl) {
+            ctrl.enqueue(new TextEncoder().encode(accepted + finalOk));
+            releaseCancelDuringTerminal = () => {
+              ctrl.close();
+            };
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      if (mode === "hit") {
+        return new Response(
+          streamFromChunks([
+            accepted,
+            `event: final\ndata: {"trace_id":"t_hit","session_id":"${sid}","cache_status":"HIT","elapsed_ms":1.5,"response":{"answer_text":"CACHE_HIT_OK","citations":[]}}\n\n`,
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+    }
+    throw new Error(`Unexpected ${url}`);
+  });
+
+  try {
+    await controller.init();
+    for (const failMode of [
+      "missing_blank",
+      "eof_mid_json",
+      "dup_final",
+      "progress_after_final",
+      "trailing_malformed",
+      "network_after_final",
+    ]) {
+      mode = failMode;
+      elements.queryInput.value = `q_${failMode}`;
+      const beforeTurns = controller.getState().recentTurns.length;
+      await controller.submitQuery();
+      assert.equal(controller.getState().currentQueryState, "Failed", failMode);
+      assert.equal(elements.cacheStatusDisplay.textContent, "—", failMode);
+      assert.ok(elements.answerBody.textContent.includes("Submit a question"), failMode);
+      const turns = controller.getState().recentTurns;
+      assert.equal(turns.length, beforeTurns + 1, failMode);
+      assert.equal(turns[0].state, "Failed", failMode);
+      assert.ok(
+        !turns.some((t) => t.queryPreview === `q_${failMode}` && t.state === "Completed"),
+        `No false Completed Turn for ${failMode}`
+      );
+    }
+
+    // Case 8: cancellation after receiving final frame but before EOF keeps Cancelled.
+    mode = "cancel_during_terminal";
+    elements.queryInput.value = "q_cancel_term";
+    const cancelTermPromise = controller.submitQuery();
+    await new Promise((r) => setTimeout(r, 15));
+    controller.cancelActiveQuery();
+    releaseCancelDuringTerminal();
+    await cancelTermPromise;
+    assert.equal(controller.getState().currentQueryState, "Cancelled");
+    assert.equal(controller.getState().recentTurns[0].state, "Cancelled");
+    assert.ok(elements.answerBody.textContent.includes("Submit a question"));
+
+    // Case 10: normal cache-HIT accepted/final commits cleanly after recovery.
+    mode = "hit";
+    elements.queryInput.value = "q_hit";
+    await controller.submitQuery();
+    assert.equal(controller.getState().currentQueryState, "Completed");
+    assert.equal(elements.cacheStatusDisplay.textContent, "HIT");
+    assert.equal(elements.answerBody.textContent, "CACHE_HIT_OK");
+  } finally {
+    controller.dispose();
+  }
+});
+
+test("WPA-F03: bounded session timeouts, New Session coalescing, cancel+New Session, and recovery", async () => {
+  let postCount = 0;
+  let deleteCount = 0;
+  let sessionMode = "normal";
+  let releaseDelayedPost;
+
+  const { elements, controller } = makeTestControllerHarness(
+    async (url, init = {}) => {
+      if (url.startsWith("./api/v1/status")) {
+        return okStatusResponse();
+      }
+      if (url === "./api/v1/sessions" && init.method === "POST") {
+        postCount += 1;
+        const idNum = postCount;
+        if (sessionMode === "timeout_post") {
+          return new Promise(() => {});
+        }
+        if (sessionMode === "delayed_old_post") {
+          return new Promise((resolve) => {
+            releaseDelayedPost = () =>
+              resolve(
+                new Response(
+                  JSON.stringify({
+                    session_id: "web_00000000000000000000000000000bad",
+                    client_kind: "web",
+                    created_at: "2026-11-30T00:00:00Z",
+                    expires_at: "2026-11-30T01:00:00Z",
+                  }),
+                  { status: 201, headers: { "Content-Type": "application/json" } }
+                )
+              );
+          });
+        }
+        if (sessionMode === "slow_once") {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return new Response(
+          JSON.stringify({
+            session_id: `web_000000000000000000000000000000s${idNum}`,
+            client_kind: "web",
+            created_at: "2026-11-30T00:00:00Z",
+            expires_at: "2026-11-30T01:00:00Z",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.startsWith("./api/v1/sessions/") && init.method === "DELETE") {
+        deleteCount += 1;
+        if (sessionMode === "timeout_delete") {
+          return new Promise(() => {});
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url === "./api/v1/query/stream") {
+        const sid = JSON.parse(init.body).session_id;
+        return new Response(
+          streamFromChunks([
+            `event: accepted\ndata: {"trace_id":"t_rec","session_id":"${sid}"}\n\n`,
+            `event: final\ndata: {"trace_id":"t_rec","session_id":"${sid}","cache_status":"MISS","elapsed_ms":2.0,"response":{"answer_text":"SESSION_RECOVERED","citations":[]}}\n\n`,
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      throw new Error(`Unexpected ${url}`);
+    },
+    { sessionTimeoutMs: 40 }
+  );
+
+  try {
+    await controller.init();
+    assert.equal(controller.getState().sessionId, "web_000000000000000000000000000000s1");
+
+    // 1. Rapid repeated New Session coalesces into single DELETE + POST.
+    sessionMode = "slow_once";
+    const beforePost = postCount;
+    const beforeDelete = deleteCount;
+    const p1 = controller.newSession();
+    assert.equal(elements.newSessionBtn.disabled, true);
+    const p2 = controller.newSession();
+    const p3 = controller.newSession();
+    await Promise.all([p1, p2, p3]);
+    assert.equal(elements.newSessionBtn.disabled, false);
+    assert.equal(postCount - beforePost, 1);
+    assert.equal(deleteCount - beforeDelete, 1);
+    assert.equal(controller.getState().sessionId, "web_000000000000000000000000000000s2");
+
+    // 2. Session DELETE timeout still allows replacement POST to succeed.
+    sessionMode = "timeout_delete";
+    await controller.newSession();
+    assert.equal(controller.getState().sessionId, "web_000000000000000000000000000000s3");
+
+    // 3. Delayed previous-session POST after timeout cannot clobber newer session.
+    sessionMode = "delayed_old_post";
+    await controller.newSession();
+    assert.equal(controller.getState().sessionId, null);
+    assert.ok(elements.invocationBanner.textContent.includes("SESSION_REQUEST_TIMEOUT"));
+
+    // 4. Subsequent normal New Session creates s5; late delayed response is ignored cleanly.
+    sessionMode = "normal";
+    await controller.newSession();
+    assert.equal(controller.getState().sessionId, "web_000000000000000000000000000000s5");
+    releaseDelayedPost();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(controller.getState().sessionId, "web_000000000000000000000000000000s5");
+
+    // 5. Cancel active query followed immediately by New Session + subsequent successful query.
+    sessionMode = "normal";
+    elements.queryInput.value = "recover";
+    const qPromise = controller.submitQuery();
+    controller.cancelActiveQuery();
+    await controller.newSession();
+    await qPromise;
+    assert.equal(controller.getState().sessionId, "web_000000000000000000000000000000s6");
+    elements.queryInput.value = "valid after recovery";
+    await controller.submitQuery();
+    assert.equal(controller.getState().currentQueryState, "Completed");
+    assert.equal(elements.answerBody.textContent, "SESSION_RECOVERED");
+  } finally {
+    controller.dispose();
+  }
+});
