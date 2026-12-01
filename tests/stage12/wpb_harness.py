@@ -49,7 +49,13 @@ RequestPurpose = Literal[
 BillingUncertainty = Literal[
     "ESTIMATED_FROM_USAGE",
     "UNKNOWN_POTENTIAL_COST",
+    "UNRESOLVED_DURABLE_SETTLEMENT",
     "NOT_TRANSMITTED",
+]
+DurableSettlementStatus = Literal[
+    "PERSISTED",
+    "UNRESOLVED_DURABLE_SETTLEMENT",
+    "NOT_RECORDED",
 ]
 
 PLACEHOLDER_API_KEY = "wpb0-prep-deny-all-not-authorized"
@@ -182,6 +188,7 @@ class ExecutionLedgerEntry:
     submission_id: str | None = None
     request_purpose: RequestPurpose | None = None
     billing_uncertainty: BillingUncertainty = "NOT_TRANSMITTED"
+    durable_settlement_status: DurableSettlementStatus = "NOT_RECORDED"
 
 
 @dataclass(frozen=True)
@@ -199,21 +206,27 @@ class BudgetGuardSnapshot:
     pricing_verified_at_utc: str
     entries: tuple[ExecutionLedgerEntry, ...]
     has_unknown_potential_cost: bool = False
+    durable_settlement_failed: bool = False
+    has_unresolved_durable_accounting: bool = False
 
     def to_redacted_dict(self) -> dict[str, Any]:
         """Serialize the guard snapshot cleanly for reports and artifacts."""
+        if self.durable_settlement_failed:
+            cost_status = "UNRESOLVED_DURABLE_SETTLEMENT"
+        elif self.has_unknown_potential_cost:
+            cost_status = "UNKNOWN_POTENTIAL_COST"
+        else:
+            cost_status = "ESTIMATED_FROM_RECORDED_USAGE"
         return {
             "admitted_attempts": self.admitted_attempts,
             "blocked_attempts": self.blocked_attempts,
             "total_tokens": self.total_tokens,
             "estimated_cost_usd": self.estimated_cost_usd,
             "minimum_confirmed_cost_usd": self.estimated_cost_usd,
-            "estimated_cost_status": (
-                "UNKNOWN_POTENTIAL_COST"
-                if self.has_unknown_potential_cost
-                else "ESTIMATED_FROM_RECORDED_USAGE"
-            ),
+            "estimated_cost_status": cost_status,
             "has_unknown_potential_cost": self.has_unknown_potential_cost,
+            "durable_settlement_failed": self.durable_settlement_failed,
+            "has_unresolved_durable_accounting": self.has_unresolved_durable_accounting,
             "halted": self.halted,
             "halt_reason": self.halt_reason,
             "usage_unknown": self.usage_unknown,
@@ -779,6 +792,7 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
         self._halted = False
         self._halt_reason: str | None = None
         self._usage_unknown = False
+        self._durable_settlement_failed = False
         self._entries: list[ExecutionLedgerEntry] = []
 
     def arm(self) -> None:
@@ -804,6 +818,7 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
 
     def snapshot(self) -> BudgetGuardSnapshot:
         """Return a redacted immutable snapshot of guard totals and ledger entries."""
+        unresolved_accounting = self._usage_unknown or self._durable_settlement_failed
         return BudgetGuardSnapshot(
             admitted_attempts=self._admitted_attempts,
             blocked_attempts=self._blocked_attempts,
@@ -816,6 +831,8 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
             pricing_verified_at_utc=self._config.pricing.verified_at_utc,
             entries=tuple(self._entries),
             has_unknown_potential_cost=self._usage_unknown,
+            durable_settlement_failed=self._durable_settlement_failed,
+            has_unresolved_durable_accounting=unresolved_accounting,
         )
 
     def _record_blocked_pre_send(
@@ -894,6 +911,42 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
         self._usage_unknown = True
         self._halted = True
         self._halt_reason = reason
+        durable_status: DurableSettlementStatus = "NOT_RECORDED"
+        persist_exc: Exception | None = None
+        if self._journal is not None:
+            try:
+                self._journal.record_llm_settlement(
+                    admission_uuid=admission_uuid,
+                    attempt_id=attempt_id,
+                    submission_id=submission_id,
+                    request_purpose=request_purpose,
+                    http_status=http_status,
+                    usage_status="USAGE_UNKNOWN",
+                    prompt_tokens=None,
+                    completion_tokens=None,
+                    total_tokens=None,
+                    prompt_cache_hit_tokens=None,
+                    prompt_cache_miss_tokens=None,
+                    cache_split_source=None,
+                    reasoning_tokens=None,
+                    reasoning_tokens_status=None,
+                    estimated_cost_usd=None,
+                    cumulative_admitted_attempts=self._admitted_attempts,
+                    cumulative_total_tokens=self._total_tokens,
+                    cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
+                    halted=self._halted,
+                    note=reason,
+                )
+                durable_status = "PERSISTED"
+            except Exception as exc:
+                persist_exc = exc
+                self._durable_settlement_failed = True
+                durable_status = "UNRESOLVED_DURABLE_SETTLEMENT"
+                self._halt_reason = (
+                    f"SETTLEMENT_JOURNAL_PERSIST_FAILED:{type(exc).__name__}"
+                )
+
+        entry_note = reason if persist_exc is None else f"{reason}:{self._halt_reason}"
         self._entries.append(
             ExecutionLedgerEntry(
                 attempt_id=attempt_id,
@@ -916,39 +969,17 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 cumulative_total_tokens=self._total_tokens,
                 cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
                 halted=self._halted,
-                note=reason,
+                note=entry_note,
                 admission_uuid=admission_uuid,
                 submission_id=submission_id,
                 request_purpose=request_purpose,
                 billing_uncertainty="UNKNOWN_POTENTIAL_COST",
+                durable_settlement_status=durable_status,
             )
         )
-        if self._journal is not None:
-            self._journal.record_llm_settlement(
-                admission_uuid=admission_uuid,
-                attempt_id=attempt_id,
-                submission_id=submission_id,
-                request_purpose=request_purpose,
-                http_status=http_status,
-                usage_status="USAGE_UNKNOWN",
-                prompt_tokens=None,
-                completion_tokens=None,
-                total_tokens=None,
-                prompt_cache_hit_tokens=None,
-                prompt_cache_miss_tokens=None,
-                cache_split_source=None,
-                reasoning_tokens=None,
-                reasoning_tokens_status=None,
-                estimated_cost_usd=None,
-                cumulative_admitted_attempts=self._admitted_attempts,
-                cumulative_total_tokens=self._total_tokens,
-                cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
-                halted=self._halted,
-                note=reason,
-            )
         return BudgetGuardBlockedError(
-            reason=reason,
-            safe_message=f"DeepSeek execution halted ({reason}).",
+            reason=self._halt_reason,
+            safe_message=f"DeepSeek execution halted ({self._halt_reason}).",
             attempt_id=attempt_id,
             usage_status="USAGE_UNKNOWN",
         )
@@ -1133,6 +1164,42 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
             note = "OK_HALT_ON_COST_THRESHOLD"
 
         cost_str = f"{attempt_cost:.9f}"
+        durable_status: DurableSettlementStatus = "NOT_RECORDED"
+        persist_exc: Exception | None = None
+        if self._journal is not None:
+            try:
+                self._journal.record_llm_settlement(
+                    admission_uuid=admission_uuid,
+                    attempt_id=attempt_id,
+                    submission_id=submission_id,
+                    request_purpose=request_purpose,
+                    http_status=http_status,
+                    usage_status="RECORDED",
+                    prompt_tokens=usage.prompt_tokens,
+                    completion_tokens=usage.completion_tokens,
+                    total_tokens=usage.total_tokens,
+                    prompt_cache_hit_tokens=usage.prompt_cache_hit_tokens,
+                    prompt_cache_miss_tokens=usage.prompt_cache_miss_tokens,
+                    cache_split_source=usage.cache_split_source,
+                    reasoning_tokens=usage.reasoning_tokens,
+                    reasoning_tokens_status=usage.reasoning_tokens_status,
+                    estimated_cost_usd=cost_str,
+                    cumulative_admitted_attempts=self._admitted_attempts,
+                    cumulative_total_tokens=self._total_tokens,
+                    cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
+                    halted=self._halted,
+                    note=note,
+                )
+                durable_status = "PERSISTED"
+            except Exception as exc:
+                persist_exc = exc
+                self._halted = True
+                self._durable_settlement_failed = True
+                self._halt_reason = (
+                    f"SETTLEMENT_JOURNAL_PERSIST_FAILED:{type(exc).__name__}"
+                )
+                durable_status = "UNRESOLVED_DURABLE_SETTLEMENT"
+
         self._entries.append(
             ExecutionLedgerEntry(
                 attempt_id=attempt_id,
@@ -1155,36 +1222,29 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 cumulative_total_tokens=self._total_tokens,
                 cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
                 halted=self._halted,
-                note=note,
+                note=note if persist_exc is None else str(self._halt_reason),
                 admission_uuid=admission_uuid,
                 submission_id=submission_id,
                 request_purpose=request_purpose,
-                billing_uncertainty="ESTIMATED_FROM_USAGE",
+                billing_uncertainty=(
+                    "UNRESOLVED_DURABLE_SETTLEMENT"
+                    if persist_exc is not None
+                    else "ESTIMATED_FROM_USAGE"
+                ),
+                durable_settlement_status=durable_status,
             )
         )
-        if self._journal is not None:
-            self._journal.record_llm_settlement(
-                admission_uuid=admission_uuid,
+        if persist_exc is not None:
+            assert self._halt_reason is not None
+            raise BudgetGuardBlockedError(
+                reason=self._halt_reason,
+                safe_message=(
+                    f"DeepSeek execution halted ({self._halt_reason}): "
+                    "response usage received in memory but durable settlement failed."
+                ),
                 attempt_id=attempt_id,
-                submission_id=submission_id,
-                request_purpose=request_purpose,
-                http_status=http_status,
                 usage_status="RECORDED",
-                prompt_tokens=usage.prompt_tokens,
-                completion_tokens=usage.completion_tokens,
-                total_tokens=usage.total_tokens,
-                prompt_cache_hit_tokens=usage.prompt_cache_hit_tokens,
-                prompt_cache_miss_tokens=usage.prompt_cache_miss_tokens,
-                cache_split_source=usage.cache_split_source,
-                reasoning_tokens=usage.reasoning_tokens,
-                reasoning_tokens_status=usage.reasoning_tokens_status,
-                estimated_cost_usd=cost_str,
-                cumulative_admitted_attempts=self._admitted_attempts,
-                cumulative_total_tokens=self._total_tokens,
-                cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
-                halted=self._halted,
-                note=note,
-            )
+            ) from persist_exc
 
         safe_headers = [
             (k, v)

@@ -30,9 +30,14 @@ from stage12.wpb1_runner import (
 )
 from stage12.wpb_harness import (
     WPB_CORPUS_TOTAL_BYTES,
+    WPB_REGISTERED_SUBMISSIONS,
     materialize_synthetic_corpus,
 )
-from stage12.wpb_journal import DurableAcceptanceJournal, default_live_runs_dir
+from stage12.wpb_journal import (
+    DurableAcceptanceJournal,
+    default_live_runs_dir,
+    verify_final_journal_for_pass,
+)
 
 import atlasrag.runtime.ownership as ownership_module
 from atlasrag.application.hashing import request_hash
@@ -491,6 +496,13 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
         assert guard_final["usage_unknown"] is False
         assert int(diag["barrier_entered_count"]) == 1
         assert int(diag["barrier_cancelled_count"]) == 1
+        verify_final_journal_for_pass(
+            journal.journal_path,
+            guard_snapshot=guard_final,
+            expected_submission_ids=tuple(
+                sub.submission_id for sub in WPB_REGISTERED_SUBMISSIONS
+            ),
+        )
         run_status = "PASSED"
         journal.set_report_context(
             status_response=status_body,

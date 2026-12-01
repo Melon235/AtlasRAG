@@ -10,7 +10,7 @@ import re
 import shutil
 import threading
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -716,3 +716,73 @@ class DurableAcceptanceJournal:
                 os.chmod(tmp_copy, 0o600)
                 os.replace(tmp_copy, self._mirror_report_path)
             return report
+
+
+def verify_final_journal_for_pass(
+    journal_path: Path,
+    *,
+    guard_snapshot: Mapping[str, Any],
+    expected_submission_ids: Sequence[str],
+) -> dict[str, Any]:
+    """Fail-closed reconciliation gate required before classifying WP-B1 as PASS."""
+    reconciled = reconcile_journal(journal_path)
+    failures: list[str] = []
+
+    if not journal_path.exists():
+        failures.append("missing_journal_file")
+    if reconciled["corrupt_tail_lines"]:
+        failures.append(f"corrupt_records={len(reconciled['corrupt_tail_lines'])}")
+    if reconciled["unresolved_admissions"]:
+        failures.append(
+            f"unresolved_admissions={len(reconciled['unresolved_admissions'])}"
+        )
+    if reconciled["duplicate_settlements"]:
+        failures.append(
+            f"duplicate_settlements={len(reconciled['duplicate_settlements'])}"
+        )
+    if reconciled["has_unknown_potential_cost"]:
+        failures.append("has_unknown_potential_cost=True")
+    if reconciled["estimated_cost_status"] != "ESTIMATED_FROM_RECORDED_USAGE":
+        failures.append(
+            f"estimated_cost_status={reconciled['estimated_cost_status']!r}"
+        )
+    if guard_snapshot.get("usage_unknown") is not False:
+        failures.append("guard_usage_unknown=True")
+    if guard_snapshot.get("durable_settlement_failed") is not False:
+        failures.append("guard_durable_settlement_failed=True")
+    if guard_snapshot.get("has_unresolved_durable_accounting") is not False:
+        failures.append("guard_unresolved_durable_accounting=True")
+    if int(reconciled["admitted_attempts"]) != int(
+        guard_snapshot["admitted_attempts"]
+    ) or int(reconciled["admitted_attempts"]) != int(reconciled["settled_attempts"]):
+        failures.append(
+            f"attempt_mismatch(journal_admitted={reconciled['admitted_attempts']},"
+            f"journal_settled={reconciled['settled_attempts']},"
+            f"guard={guard_snapshot['admitted_attempts']})"
+        )
+    if int(reconciled["recorded_tokens_total"]) != int(guard_snapshot["total_tokens"]):
+        failures.append(
+            f"token_mismatch(journal={reconciled['recorded_tokens_total']},"
+            f"guard={guard_snapshot['total_tokens']})"
+        )
+
+    scenarios = reconciled["scenarios"]
+    actual_ids = [str(s.get("submission_id", "")) for s in scenarios]
+    if actual_ids != list(expected_submission_ids):
+        failures.append(
+            f"scenario_ids_mismatch(actual={actual_ids},expected={list(expected_submission_ids)})"
+        )
+    not_passed = [
+        str(s.get("submission_id", ""))
+        for s in scenarios
+        if s.get("status") != "PASSED" or s.get("assertions_passed") is not True
+    ]
+    if not_passed:
+        failures.append(f"scenarios_not_passed={not_passed}")
+
+    if failures:
+        raise JournalPersistenceError(
+            "Final durable journal reconciliation failed PASS gate: "
+            + "; ".join(failures)
+        )
+    return reconciled

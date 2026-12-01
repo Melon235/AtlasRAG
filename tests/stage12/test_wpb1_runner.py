@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import importlib
 import io
@@ -13,6 +14,7 @@ import subprocess
 import sys
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +48,10 @@ from atlasrag.providers.embedding.qwen import (
     QWEN_MODEL_ID,
     QWEN_REVISION,
 )
-from atlasrag.providers.generation.deepseek import DeepSeekSummaryProvider
+from atlasrag.providers.generation.deepseek import (
+    DeepSeekQueryRewriteProvider,
+    DeepSeekSummaryProvider,
+)
 from atlasrag.providers.index.models import MilvusSearchHit
 from atlasrag.providers.reranker.base import RerankerModelIdentity
 from atlasrag.providers.reranker.bge import (
@@ -97,6 +102,7 @@ from stage12.wpb1_runner import (
 )
 from stage12.wpb_harness import (
     PLACEHOLDER_API_KEY,
+    WPB_REGISTERED_SUBMISSIONS,
     BudgetGuardBlockedError,
     BudgetGuardConfig,
     GuardedDeepSeekTransport,
@@ -106,8 +112,10 @@ from stage12.wpb_harness import (
 )
 from stage12.wpb_journal import (
     DurableAcceptanceJournal,
+    JournalPersistenceError,
     default_live_claim_dir,
     reconcile_journal,
+    verify_final_journal_for_pass,
 )
 
 FAKE_COMMIT = "c86acc5c25415baaf7df61284443d3bb13ada344"
@@ -768,6 +776,215 @@ async def test_wpb1_journal_out_of_scenario_and_unauthorized_purpose_halt(
 
 
 @pytest.mark.asyncio
+async def test_wpb1_journal_settlement_persistence_failure_halts_permanently_and_blocks_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """F03-R1: Settlement persistence error halts before lock release & blocks queued/retry/PASS."""
+    # Part A: Queued concurrent request + subsequent request + reconciliation PASS gate
+    journal = DurableAcceptanceJournal(
+        run_dir=tmp_path / "settlement_fail_run",
+        execution_id="wpb1-settle-fail",
+        manifest_digest="f" * 64,
+        mode="mock",
+    )
+    journal.record_run_started(
+        qualified_commit=FAKE_COMMIT,
+        claim_files=(),
+        approval_reference=MOCK_SYNTHETIC_APPROVAL_REFERENCE,
+        approval_provenance=MOCK_SYNTHETIC_APPROVAL_PROVENANCE,
+        offline_qualification_evidence_id=MOCK_SYNTHETIC_QUALIFICATION_ID,
+    )
+    journal.record_scenario_started(
+        submission_id="Sub-1",
+        session_id="web_s1",
+        session_label="Session A",
+        expected_cache="MISS",
+    )
+
+    in_flight_entered = asyncio.Event()
+    release_first = asyncio.Event()
+    wire_calls = 0
+
+    class _PausingValidTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal wire_calls
+            wire_calls += 1
+            in_flight_entered.set()
+            await release_first.wait()
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"retrieval_query":"helios telemetry"}'
+                            }
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 300,
+                        "completion_tokens": 45,
+                        "total_tokens": 345,
+                        "prompt_cache_hit_tokens": 0,
+                    },
+                },
+                request=request,
+            )
+
+    def _fail_settlement(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise OSError("simulated disk write error on settlement")
+
+    monkeypatch.setattr(journal, "record_llm_settlement", _fail_settlement)
+
+    guard = GuardedDeepSeekTransport(
+        _PausingValidTransport(),
+        BudgetGuardConfig(),
+        armed=True,
+        journal=journal,
+        require_active_submission=True,
+        strict_purpose_enforcement=True,
+    )
+    guard.begin_submission("Sub-1")
+
+    req1 = httpx.Request(
+        "POST",
+        "https://api.deepseek.com/v1/chat/completions",
+        content=_rewrite_payload("first"),
+    )
+    req2 = httpx.Request(
+        "POST",
+        "https://api.deepseek.com/v1/chat/completions",
+        content=_rewrite_payload("queued second"),
+    )
+    req3 = httpx.Request(
+        "POST",
+        "https://api.deepseek.com/v1/chat/completions",
+        content=_rewrite_payload("third after halt"),
+    )
+
+    async with httpx.AsyncClient(transport=guard) as client:
+        t1 = asyncio.create_task(client.send(req1))
+        await in_flight_entered.wait()
+        # Queue req2 on guard._lock while req1 is in-flight
+        t2 = asyncio.create_task(client.send(req2))
+        await asyncio.sleep(0)
+        release_first.set()
+        res1, res2 = await asyncio.gather(t1, t2, return_exceptions=True)
+
+        # Follow-up req3 after settlement failure must also be blocked pre-send
+        with pytest.raises(BudgetGuardBlockedError) as exc3:
+            await client.send(req3)
+
+    assert isinstance(res1, BudgetGuardBlockedError)
+    assert res1.reason == "SETTLEMENT_JOURNAL_PERSIST_FAILED:OSError"
+    assert isinstance(res2, BudgetGuardBlockedError)
+    assert (
+        res2.reason == "GUARD_ALREADY_HALTED:SETTLEMENT_JOURNAL_PERSIST_FAILED:OSError"
+    )
+    assert (
+        exc3.value.reason
+        == "GUARD_ALREADY_HALTED:SETTLEMENT_JOURNAL_PERSIST_FAILED:OSError"
+    )
+    assert wire_calls == 1
+
+    # Preserves trustworthy in-memory usage while distinguishing unresolved durable accounting
+    snap = guard.snapshot()
+    assert snap.halted is True
+    assert snap.halt_reason == "SETTLEMENT_JOURNAL_PERSIST_FAILED:OSError"
+    assert snap.admitted_attempts == 1
+    assert snap.blocked_attempts == 2
+    assert snap.total_tokens == 345
+    assert Decimal(snap.estimated_cost_usd) > Decimal("0")
+    assert snap.durable_settlement_failed is True
+    assert snap.has_unresolved_durable_accounting is True
+    snap_dict = snap.to_redacted_dict()
+    assert snap_dict["estimated_cost_status"] == "UNRESOLVED_DURABLE_SETTLEMENT"
+    assert snap.entries[0].prompt_tokens == 300
+    assert snap.entries[0].completion_tokens == 45
+    assert snap.entries[0].billing_uncertainty == "UNRESOLVED_DURABLE_SETTLEMENT"
+    assert snap.entries[0].durable_settlement_status == "UNRESOLVED_DURABLE_SETTLEMENT"
+
+    # Durable journal retains original LLM_ADMISSION without duplicate/invented settlements
+    raw_events = [
+        json.loads(line)
+        for line in journal.journal_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [e["event_type"] for e in raw_events].count("LLM_ADMISSION") == 1
+    assert [e["event_type"] for e in raw_events].count("LLM_SETTLEMENT") == 0
+    reconciled = reconcile_journal(journal.journal_path)
+    assert reconciled["admitted_attempts"] == 1
+    assert reconciled["settled_attempts"] == 0
+    assert len(reconciled["unresolved_admissions"]) == 1
+    assert reconciled["unresolved_admissions"][0]["status"] == "UNRESOLVED_ADMISSION"
+    assert reconciled["has_unknown_potential_cost"] is True
+    assert reconciled["estimated_cost_status"] == "UNKNOWN_POTENTIAL_COST"
+
+    # Execution CANNOT be classified as PASS under verify_final_journal_for_pass
+    with pytest.raises(JournalPersistenceError, match="unresolved_admissions"):
+        verify_final_journal_for_pass(
+            journal.journal_path,
+            guard_snapshot=snap_dict,
+            expected_submission_ids=tuple(
+                sub.submission_id for sub in WPB_REGISTERED_SUBMISSIONS
+            ),
+        )
+
+    # Part B: Real provider retry boundary does NOT retry after settlement failure
+    provider_journal = DurableAcceptanceJournal(
+        run_dir=tmp_path / "provider_retry_check",
+        execution_id="wpb1-provider-retry-check",
+        manifest_digest="e" * 64,
+        mode="mock",
+    )
+    provider_wire_calls = 0
+
+    def _valid_rewrite_handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal provider_wire_calls
+        provider_wire_calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"retrieval_query":"helios"}'}}],
+                "usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 15,
+                    "total_tokens": 135,
+                    "prompt_cache_hit_tokens": 0,
+                },
+            },
+        )
+
+    monkeypatch.setattr(provider_journal, "record_llm_settlement", _fail_settlement)
+    provider_guard = GuardedDeepSeekTransport(
+        httpx.MockTransport(_valid_rewrite_handler),
+        BudgetGuardConfig(),
+        armed=True,
+        journal=provider_journal,
+        require_active_submission=True,
+        strict_purpose_enforcement=True,
+    )
+    provider_guard.begin_submission("Sub-1")
+    async with httpx.AsyncClient(transport=provider_guard) as provider_http:
+        rewriter = DeepSeekQueryRewriteProvider(
+            model_id="deepseek-flash",
+            api_key=SecretStr("sk-mock-001"),
+            client=provider_http,
+            max_retries=2,
+        )
+        with pytest.raises(BudgetGuardBlockedError) as p_exc:
+            await rewriter.rewrite(
+                "helios",
+                now="2026-12-01T10:00:00Z",
+                timezone_name="UTC",
+            )
+    assert p_exc.value.reason == "SETTLEMENT_JOURNAL_PERSIST_FAILED:OSError"
+    assert provider_wire_calls == 1
+    assert provider_guard.snapshot().halted is True
+
+
+@pytest.mark.asyncio
 async def test_wpb1_production_build_default_business_cannot_bypass_guard(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1363,10 +1580,17 @@ def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) 
         assert not server_discovery_path(state_dir).exists()
         assert not control_token_path(state_dir).exists()
 
-    journal.record_run_finished(status="PASSED", stop_receipt=stop_receipt)
     diag = json.loads(diag_file.read_text(encoding="utf-8"))
-    report = json.loads(journal.report_path.read_text(encoding="utf-8"))
     guard_snap = diag["guard"]
+    verify_final_journal_for_pass(
+        journal.journal_path,
+        guard_snapshot=guard_snap,
+        expected_submission_ids=tuple(
+            sub.submission_id for sub in WPB_REGISTERED_SUBMISSIONS
+        ),
+    )
+    journal.record_run_finished(status="PASSED", stop_receipt=stop_receipt)
+    report = json.loads(journal.report_path.read_text(encoding="utf-8"))
     assert len(results["submissions"]) == 8
     assert all(sub["assertions_passed"] for sub in results["submissions"])
     assert guard_snap["admitted_attempts"] == 10
