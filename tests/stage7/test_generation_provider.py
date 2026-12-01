@@ -61,6 +61,61 @@ async def test_structured_generation_parses_and_sends_separated_messages() -> No
     assert "UNTRUSTED_EVIDENCE_DATA_JSON" in body["messages"][1]["content"]
     assert body["response_format"] == {"type": "json_object"}
     assert "test-secret" not in json.dumps(body)
+    assert "thinking" not in body
+
+
+@pytest.mark.asyncio
+async def test_deepseek_flash_explicitly_disables_thinking_for_rewrite_and_generation() -> (
+    None
+):
+    from atlasrag.providers.generation.deepseek import DeepSeekQueryRewriteProvider
+
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        seen.append(payload)
+        user_msg = payload["messages"][-1]["content"]
+        if "UNTRUSTED_EVIDENCE_DATA_JSON" in user_msg:
+            content = json.dumps(
+                {"answer_text": "Answer [L1].", "used_citation_ids": ["L1"]}
+            )
+        else:
+            content = json.dumps({"retrieval_query": "Helios port"})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        rewriter = DeepSeekQueryRewriteProvider(
+            model_id="deepseek-flash",
+            api_key=SecretStr("test-secret"),
+            client=client,
+        )
+        generator = DeepSeekGenerationProvider(
+            model_id="deepseek-flash",
+            api_key=SecretStr("test-secret"),
+            client=client,
+        )
+        await rewriter.rewrite(
+            "What port?", now="2026-12-01T00:00:00Z", timezone_name="UTC"
+        )
+        gen_input = GenerationInputBuilder(profile=AnswerProfile()).build(
+            answer_input()
+        )
+        await generator.generate(gen_input)
+
+    assert len(seen) == 2
+    assert seen[0]["model"] == "deepseek-flash"
+    assert seen[0]["thinking"] == {"type": "disabled"}
+    assert seen[0]["max_tokens"] == 256
+    assert seen[0]["temperature"] == 0.0
+    assert seen[0]["response_format"] == {"type": "json_object"}
+    assert seen[1]["model"] == "deepseek-flash"
+    assert seen[1]["thinking"] == {"type": "disabled"}
+    assert seen[1]["max_tokens"] == 1024
+    assert seen[1]["temperature"] == 0.0
+    assert seen[1]["response_format"] == {"type": "json_object"}
 
 
 @pytest.mark.asyncio

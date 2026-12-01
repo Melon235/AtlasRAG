@@ -52,6 +52,7 @@ from stage12.wpb_harness import (
     PreSendCancellationBarrier,
     RealExecutionAuthorization,
     assert_paid_execution_authorized,
+    create_non_retrying_deepseek_transport,
     materialize_synthetic_corpus,
     verify_synthetic_corpus,
 )
@@ -699,6 +700,7 @@ async def test_13_end_to_end_real_providers_with_mock_transport_within_budget() 
         wire_calls += 1
         body = json.loads(request.content.decode("utf-8"))
         assert body["model"] == "deepseek-flash"
+        assert body["thinking"] == {"type": "disabled"}
         user_msg = body["messages"][-1]["content"]
         if "UNTRUSTED_EVIDENCE_DATA_JSON" in user_msg:
             content_obj = {
@@ -835,3 +837,348 @@ def test_15_synthetic_corpus_materialization_hashes_and_submission_manifest(
     (kb_dir / "04_borealis_storage.md").write_text("# tampered\n", encoding="utf-8")
     with pytest.raises(ValueError, match="expected 195 bytes"):
         verify_synthetic_corpus(kb_dir)
+
+
+@pytest.mark.asyncio
+async def test_16_serialized_single_in_flight_queued_token_threshold() -> None:
+    """Queued concurrent caller never hits wire once first response crosses 40k tokens."""
+    wire_calls = 0
+    active_in_flight = 0
+    max_in_flight = 0
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls, active_in_flight, max_in_flight
+        wire_calls += 1
+        active_in_flight += 1
+        max_in_flight = max(max_in_flight, active_in_flight)
+        try:
+            first_entered.set()
+            await release_first.wait()
+            return httpx.Response(
+                200, json=_usage_payload(prompt_tokens=30_000, completion_tokens=10_500)
+            )
+        finally:
+            active_in_flight -= 1
+
+    guard = GuardedDeepSeekTransport(httpx.MockTransport(handler))
+    async with httpx.AsyncClient(transport=guard) as client:
+        t1 = asyncio.create_task(client.send(_make_deepseek_post_request()))
+        await first_entered.wait()
+        t2 = asyncio.create_task(client.send(_make_deepseek_post_request()))
+        await asyncio.sleep(0.02)
+        release_first.set()
+        r1 = await t1
+        assert r1.status_code == 200
+        with pytest.raises(BudgetGuardBlockedError, match="GUARD_ALREADY_HALTED"):
+            await t2
+
+    assert max_in_flight == 1
+    assert wire_calls == 1
+    snap = guard.snapshot()
+    assert snap.admitted_attempts == 1
+    assert snap.blocked_attempts == 1
+    assert snap.total_tokens == 40_500
+    assert snap.halted is True
+
+
+@pytest.mark.asyncio
+async def test_17_serialized_single_in_flight_queued_cost_threshold() -> None:
+    """Queued concurrent caller is blocked pre-wire once first response crosses $0.10."""
+    wire_calls = 0
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls
+        wire_calls += 1
+        first_entered.set()
+        await release_first.wait()
+        return httpx.Response(
+            200,
+            json=_usage_payload(prompt_tokens=0, completion_tokens=90_000, cache_hit=0),
+        )
+
+    guard = GuardedDeepSeekTransport(
+        httpx.MockTransport(handler),
+        BudgetGuardConfig(
+            max_total_tokens=200_000, max_estimated_cost_usd=Decimal("0.10")
+        ),
+    )
+    async with httpx.AsyncClient(transport=guard) as client:
+        t1 = asyncio.create_task(client.send(_make_deepseek_post_request()))
+        await first_entered.wait()
+        t2 = asyncio.create_task(client.send(_make_deepseek_post_request()))
+        await asyncio.sleep(0.02)
+        release_first.set()
+        r1 = await t1
+        assert r1.status_code == 200
+        with pytest.raises(BudgetGuardBlockedError, match="GUARD_ALREADY_HALTED"):
+            await t2
+
+    assert wire_calls == 1
+    snap = guard.snapshot()
+    assert snap.halt_reason == "COST_THRESHOLD_REACHED"
+    assert snap.estimated_cost_usd == "0.108000000"
+
+
+@pytest.mark.asyncio
+async def test_18_queued_request_blocked_when_first_yields_usage_unknown() -> None:
+    """Unknown usage on first admitted call permanently halts queued caller pre-wire."""
+    wire_calls = 0
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls
+        wire_calls += 1
+        first_entered.set()
+        await release_first.wait()
+        return httpx.Response(200, json={"choices": []})
+
+    guard = GuardedDeepSeekTransport(httpx.MockTransport(handler))
+    async with httpx.AsyncClient(transport=guard) as client:
+        t1 = asyncio.create_task(client.send(_make_deepseek_post_request()))
+        await first_entered.wait()
+        t2 = asyncio.create_task(client.send(_make_deepseek_post_request()))
+        await asyncio.sleep(0.02)
+        release_first.set()
+        with pytest.raises(BudgetGuardBlockedError) as exc1:
+            await t1
+        with pytest.raises(BudgetGuardBlockedError, match="GUARD_ALREADY_HALTED"):
+            await t2
+
+    assert exc1.value.usage_status == "USAGE_UNKNOWN"
+    assert wire_calls == 1
+    assert guard.snapshot().admitted_attempts == 1
+    assert guard.snapshot().blocked_attempts == 1
+    assert guard.snapshot().usage_unknown is True
+    assert guard.snapshot().halted is True
+
+
+@pytest.mark.asyncio
+async def test_19_cancel_during_response_read_and_repeated_cancel_during_close() -> (
+    None
+):
+    """Cancellation during response read + repeated cancel in aclose() still settles."""
+    reading_started = asyncio.Event()
+    close_started = asyncio.Event()
+
+    class _CancelInReadAndCloseStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'{"id":"1","usage":'
+            reading_started.set()
+            await asyncio.sleep(10)
+
+        async def aclose(self) -> None:
+            close_started.set()
+            await asyncio.sleep(10)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_CancelInReadAndCloseStream())
+
+    guard = GuardedDeepSeekTransport(httpx.MockTransport(handler))
+    async with httpx.AsyncClient(transport=guard) as client:
+        task = asyncio.create_task(client.send(_make_deepseek_post_request()))
+        await reading_started.wait()
+        task.cancel()
+        await close_started.wait()
+        # Inject repeated cancellation while response.aclose() is running
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(BudgetGuardBlockedError, match="GUARD_ALREADY_HALTED"):
+            await client.send(_make_deepseek_post_request())
+
+    snap = guard.snapshot()
+    assert snap.admitted_attempts == 1
+    assert snap.blocked_attempts == 1
+    assert snap.usage_unknown is True
+    assert snap.halted is True
+    assert snap.entries[0].usage_status == "USAGE_UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_20_response_close_failure_forces_usage_unknown_and_halt() -> None:
+    """Failure inside resp.aclose() still produces 1 USAGE_UNKNOWN entry and permanent halt."""
+
+    class _CloseFailStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield json.dumps(
+                _usage_payload(prompt_tokens=10, completion_tokens=5)
+            ).encode()
+
+        async def aclose(self) -> None:
+            raise OSError("simulated close error")
+
+    wire_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls
+        wire_calls += 1
+        return httpx.Response(200, stream=_CloseFailStream())
+
+    guard = GuardedDeepSeekTransport(httpx.MockTransport(handler))
+    async with httpx.AsyncClient(transport=guard) as client:
+        with pytest.raises(BudgetGuardBlockedError) as exc_info:
+            await client.send(_make_deepseek_post_request())
+        with pytest.raises(BudgetGuardBlockedError, match="GUARD_ALREADY_HALTED"):
+            await client.send(_make_deepseek_post_request())
+
+    assert "OSError" in exc_info.value.reason
+    assert wire_calls == 1
+    snap = guard.snapshot()
+    assert snap.admitted_attempts == 1
+    assert snap.usage_unknown is True
+    assert snap.halted is True
+    assert snap.entries[0].usage_status == "USAGE_UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_21_redirect_blocked_and_non_retrying_transport() -> None:
+    """HTTP 3xx redirects are blocked as USAGE_UNKNOWN and transport disables retries."""
+    transport = create_non_retrying_deepseek_transport()
+    try:
+        assert transport._pool._retries == 0  # noqa: SLF001
+    finally:
+        await transport.aclose()
+
+    wire_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls
+        wire_calls += 1
+        return httpx.Response(302, headers={"Location": "https://evil.example.com/v1"})
+
+    guard = GuardedDeepSeekTransport(httpx.MockTransport(handler))
+    async with httpx.AsyncClient(transport=guard, follow_redirects=False) as client:
+        with pytest.raises(BudgetGuardBlockedError) as exc_info:
+            await client.send(_make_deepseek_post_request())
+
+    assert exc_info.value.reason == "HTTP_REDIRECT_BLOCKED_302"
+    assert wire_calls == 1
+    assert guard.snapshot().halted is True
+    assert guard.snapshot().usage_unknown is True
+
+
+@pytest.mark.asyncio
+async def test_22_conservative_cache_split_and_unreported_reasoning_never_zeroed() -> (
+    None
+):
+    """Missing cache split uses conservative miss rate; missing reasoning is NOT 0."""
+    payload_no_details = {
+        "id": "cmpl-test",
+        "choices": [
+            {"message": {"content": json.dumps({"retrieval_query": "Helios"})}}
+        ],
+        "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 100,
+            "total_tokens": 1100,
+        },
+    }
+    guard = GuardedDeepSeekTransport(
+        httpx.MockTransport(lambda req: httpx.Response(200, json=payload_no_details))
+    )
+    async with httpx.AsyncClient(transport=guard) as client:
+        await client.send(_make_deepseek_post_request())
+
+    entry = guard.snapshot().entries[0]
+    assert entry.cache_split_source == "CONSERVATIVE_ALL_MISS_INFERRED"
+    assert entry.prompt_cache_hit_tokens == 0
+    assert entry.prompt_cache_miss_tokens == 1000
+    assert entry.reasoning_tokens is None
+    assert entry.reasoning_tokens_status == "NOT_REPORTED"
+    # Conservative peak: 1000 * 0.30/1M + 100 * 1.20/1M = 0.000300 + 0.000120 = 0.000420
+    assert entry.estimated_cost_usd == "0.000420000"
+
+
+@pytest.mark.asyncio
+async def test_23_disarmed_guard_blocks_during_prep_and_allows_after_arm() -> None:
+    """Disarmed guard blocks prep calls without latching halt, then allows once armed."""
+    wire_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls
+        wire_calls += 1
+        return httpx.Response(
+            200, json=_usage_payload(prompt_tokens=10, completion_tokens=5)
+        )
+
+    guard = GuardedDeepSeekTransport(httpx.MockTransport(handler), armed=False)
+    async with httpx.AsyncClient(transport=guard) as client:
+        with pytest.raises(BudgetGuardBlockedError) as exc_info:
+            await client.send(_make_deepseek_post_request())
+        assert exc_info.value.reason == "GUARD_DISARMED_PREPARATION"
+        assert guard.snapshot().halted is False
+        assert wire_calls == 0
+
+        guard.arm()
+        resp = await client.send(_make_deepseek_post_request())
+        assert resp.status_code == 200
+        assert wire_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_24_real_provider_regeneration_path_counted_truthfully() -> None:
+    """AnswerRunner REGENERATE retry accounts both generation admissions accurately."""
+    attempt = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempt
+        attempt += 1
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["thinking"] == {"type": "disabled"}
+        if attempt == 1:
+            content_obj = {"answer_text": "Port 9443 [L1].", "used_citation_ids": []}
+        else:
+            content_obj = {
+                "answer_text": "Port 9443 [L1].",
+                "used_citation_ids": ["L1"],
+            }
+        return httpx.Response(
+            200,
+            json=_usage_payload(
+                prompt_tokens=200,
+                completion_tokens=40,
+                cache_hit=50,
+                content_obj=content_obj,
+            ),
+        )
+
+    guard = GuardedDeepSeekTransport(httpx.MockTransport(handler))
+    async with httpx.AsyncClient(transport=guard) as client:
+        gen_provider = DeepSeekGenerationProvider(
+            client=client,
+            api_key=SecretStr("test-key"),
+            model_id="deepseek-flash",
+            endpoint=_DEEPSEEK_CHAT_URL,
+        )
+        profile = AnswerProfile(max_regenerations=1)
+        runner = AnswerRunner(
+            AnswerServices(
+                compression=IdentityCompression(),
+                builder=GenerationInputBuilder(profile=profile),
+                generation=gen_provider,
+                review=OutputReviewService(),
+                resolver=CitationResolver(),
+                profile=profile,
+            )
+        )
+        final_resp, outcome = await runner.run(
+            AnswerInput(
+                original_query="What port?",
+                local_evidence_status=LocalAnswerEvidenceStatus.SUFFICIENT,
+                local_evidence=(_sample_local_evidence(),),
+            )
+        )
+
+    assert outcome == AnswerExecutionOutcome.SUCCESS
+    assert tuple(c.citation_id for c in final_resp.citations) == ("L1",)
+    snap = guard.snapshot()
+    assert snap.admitted_attempts == 2
+    assert snap.total_tokens == 480
+    assert snap.entries[0].cache_split_source == "REPORTED"
+    assert snap.entries[0].reasoning_tokens is None
+    assert snap.entries[0].reasoning_tokens_status == "NOT_REPORTED"

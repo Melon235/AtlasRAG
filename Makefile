@@ -100,9 +100,9 @@ test-stage12:
 
 test-stage12-browser:
 	@if [ -n "$$STAGE12_PYTHON" ]; then \
-		ATLASRAG_REQUIRE_BROWSER_E2E=1 "$$STAGE12_PYTHON" -m pytest tests/stage12/test_web_browser_e2e.py -v -s; \
+		ATLASRAG_REQUIRE_BROWSER_E2E=1 "$$STAGE12_PYTHON" -m pytest tests/stage12/test_web_browser_e2e.py tests/stage12/test_wpb1_runner.py -v -s; \
 	else \
-		ATLASRAG_REQUIRE_BROWSER_E2E=1 uv run --frozen pytest tests/stage12/test_web_browser_e2e.py -v -s; \
+		ATLASRAG_REQUIRE_BROWSER_E2E=1 uv run --frozen pytest tests/stage12/test_web_browser_e2e.py tests/stage12/test_wpb1_runner.py -v -s; \
 	fi
 
 test-stage12-integration:

@@ -29,6 +29,13 @@ from atlasrag.server.launcher import LauncherCoordinatorFactory
 
 PricingTier = Literal["peak", "off_peak"]
 UsageStatus = Literal["RECORDED", "USAGE_UNKNOWN", "BLOCKED_PRE_SEND"]
+CacheSplitSource = Literal[
+    "REPORTED",
+    "DERIVED_FROM_HIT",
+    "DERIVED_FROM_MISS",
+    "CONSERVATIVE_ALL_MISS_INFERRED",
+]
+ReasoningTokensStatus = Literal["REPORTED", "NOT_REPORTED"]
 
 PLACEHOLDER_API_KEY = "wpb0-prep-deny-all-not-authorized"
 
@@ -106,7 +113,9 @@ class ParsedUsage:
     total_tokens: int
     prompt_cache_hit_tokens: int
     prompt_cache_miss_tokens: int
-    reasoning_tokens: int
+    cache_split_source: CacheSplitSource
+    reasoning_tokens: int | None
+    reasoning_tokens_status: ReasoningTokensStatus
 
 
 @dataclass(frozen=True)
@@ -124,6 +133,7 @@ class BudgetGuardConfig:
     )
     allowed_models: frozenset[str] = frozenset({"deepseek-flash"})
     max_response_bytes: int = 1_048_576
+    block_redirects: bool = True
     pricing_tier: PricingTier = "peak"
     pricing: DeepSeekPricingSnapshot = DEFAULT_DEEPSEEK_PRICING
 
@@ -144,7 +154,9 @@ class ExecutionLedgerEntry:
     total_tokens: int | None
     prompt_cache_hit_tokens: int | None
     prompt_cache_miss_tokens: int | None
+    cache_split_source: CacheSplitSource | None
     reasoning_tokens: int | None
+    reasoning_tokens_status: ReasoningTokensStatus | None
     estimated_cost_usd: str
     cumulative_admitted_attempts: int
     cumulative_total_tokens: int
@@ -435,25 +447,48 @@ def parse_validated_usage(payload: Any) -> ParsedUsage:
 
     hit_raw = usage.get("prompt_cache_hit_tokens")
     miss_raw = usage.get("prompt_cache_miss_tokens")
-    if hit_raw is None:
+    cache_split_source: CacheSplitSource
+    if hit_raw is None and miss_raw is None:
         hit_tokens = 0
-    elif _is_exact_nonnegative_int(hit_raw) and hit_raw <= prompt_tokens:
+        miss_tokens = prompt_tokens
+        cache_split_source = "CONSERVATIVE_ALL_MISS_INFERRED"
+    elif hit_raw is not None and miss_raw is not None:
+        if not (
+            _is_exact_nonnegative_int(hit_raw) and _is_exact_nonnegative_int(miss_raw)
+        ):
+            raise ValueError(
+                "Invalid prompt_cache_hit_tokens or prompt_cache_miss_tokens."
+            )
         hit_tokens = int(hit_raw)
-    else:
-        raise ValueError("Invalid prompt_cache_hit_tokens.")
-
-    if miss_raw is None:
-        miss_tokens = prompt_tokens - hit_tokens
-    elif _is_exact_nonnegative_int(miss_raw) and miss_raw <= prompt_tokens:
         miss_tokens = int(miss_raw)
-        if hit_raw is not None and hit_tokens + miss_tokens != prompt_tokens:
+        if hit_tokens + miss_tokens != prompt_tokens:
             raise ValueError("Cache hit + miss tokens do not equal prompt_tokens.")
-        if hit_raw is None:
-            hit_tokens = prompt_tokens - miss_tokens
+        cache_split_source = "REPORTED"
+    elif hit_raw is not None:
+        if (
+            not isinstance(hit_raw, int)
+            or isinstance(hit_raw, bool)
+            or hit_raw < 0
+            or hit_raw > prompt_tokens
+        ):
+            raise ValueError("Invalid prompt_cache_hit_tokens.")
+        hit_tokens = hit_raw
+        miss_tokens = prompt_tokens - hit_tokens
+        cache_split_source = "DERIVED_FROM_HIT"
     else:
-        raise ValueError("Invalid prompt_cache_miss_tokens.")
+        if (
+            not isinstance(miss_raw, int)
+            or isinstance(miss_raw, bool)
+            or miss_raw < 0
+            or miss_raw > prompt_tokens
+        ):
+            raise ValueError("Invalid prompt_cache_miss_tokens.")
+        miss_tokens = miss_raw
+        hit_tokens = prompt_tokens - miss_tokens
+        cache_split_source = "DERIVED_FROM_MISS"
 
-    reasoning_tokens = 0
+    reasoning_tokens: int | None = None
+    reasoning_tokens_status: ReasoningTokensStatus = "NOT_REPORTED"
     details = usage.get("completion_tokens_details")
     if details is not None:
         if not isinstance(details, dict):
@@ -466,6 +501,7 @@ def parse_validated_usage(payload: Any) -> ParsedUsage:
             ):
                 raise ValueError("Invalid completion_tokens_details.reasoning_tokens.")
             reasoning_tokens = int(reasoning_raw)
+            reasoning_tokens_status = "REPORTED"
 
     return ParsedUsage(
         prompt_tokens=prompt_tokens,
@@ -473,7 +509,9 @@ def parse_validated_usage(payload: Any) -> ParsedUsage:
         total_tokens=total_tokens,
         prompt_cache_hit_tokens=hit_tokens,
         prompt_cache_miss_tokens=miss_tokens,
+        cache_split_source=cache_split_source,
         reasoning_tokens=reasoning_tokens,
+        reasoning_tokens_status=reasoning_tokens_status,
     )
 
 
@@ -537,15 +575,18 @@ class DenyAllDeepSeekTransport(httpx.AsyncBaseTransport):
 
 
 class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
-    """Pre-send and post-response HTTP budget/destination guard wrapping httpx transport."""
+    """Serialized single-in-flight pre-send and post-response HTTP budget guard."""
 
     def __init__(
         self,
         inner: httpx.AsyncBaseTransport,
         config: BudgetGuardConfig | None = None,
+        *,
+        armed: bool = True,
     ) -> None:
         self._inner = inner
         self._config = config or BudgetGuardConfig()
+        self._armed = armed
         self._lock = asyncio.Lock()
         self._admitted_attempts = 0
         self._blocked_attempts = 0
@@ -555,6 +596,14 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
         self._halt_reason: str | None = None
         self._usage_unknown = False
         self._entries: list[ExecutionLedgerEntry] = []
+
+    def arm(self) -> None:
+        """Enable guarded DeepSeek admissions after readiness verification."""
+        self._armed = True
+
+    def disarm(self) -> None:
+        """Block all new admissions during preparation/indexing without tripping permanent halt."""
+        self._armed = False
 
     def snapshot(self) -> BudgetGuardSnapshot:
         """Return a redacted immutable snapshot of guard totals and ledger entries."""
@@ -598,7 +647,9 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 total_tokens=None,
                 prompt_cache_hit_tokens=None,
                 prompt_cache_miss_tokens=None,
+                cache_split_source=None,
                 reasoning_tokens=None,
+                reasoning_tokens_status=None,
                 estimated_cost_usd="0.000000000",
                 cumulative_admitted_attempts=self._admitted_attempts,
                 cumulative_total_tokens=self._total_tokens,
@@ -640,7 +691,9 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
                 total_tokens=None,
                 prompt_cache_hit_tokens=None,
                 prompt_cache_miss_tokens=None,
+                cache_split_source=None,
                 reasoning_tokens=None,
+                reasoning_tokens_status=None,
                 estimated_cost_usd="0.000000000",
                 cumulative_admitted_attempts=self._admitted_attempts,
                 cumulative_total_tokens=self._total_tokens,
@@ -656,231 +709,307 @@ class GuardedDeepSeekTransport(httpx.AsyncBaseTransport):
             usage_status="USAGE_UNKNOWN",
         )
 
+    def _validate_pre_send_unlocked(
+        self,
+        *,
+        request: httpx.Request,
+        method: str,
+        safe_url: str,
+        model_id: str | None,
+    ) -> None:
+        if not self._armed:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="GUARD_DISARMED_PREPARATION",
+                latch_halt=False,
+            )
+        if self._halted:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason=f"GUARD_ALREADY_HALTED:{self._halt_reason or 'UNKNOWN'}",
+                latch_halt=True,
+            )
+        if request.url.scheme.lower() != self._config.allowed_scheme:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="UNAPPROVED_SCHEME",
+                latch_halt=False,
+            )
+        if (request.url.host or "").lower() not in self._config.allowed_hosts:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="UNAPPROVED_HOST",
+                latch_halt=False,
+            )
+        if method != self._config.allowed_method:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="UNAPPROVED_METHOD",
+                latch_halt=False,
+            )
+        if request.url.path not in self._config.allowed_paths:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="UNAPPROVED_PATH",
+                latch_halt=False,
+            )
+        if model_id is None or model_id not in self._config.allowed_models:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="UNAPPROVED_MODEL",
+                latch_halt=False,
+            )
+        if self._total_tokens >= self._config.max_total_tokens:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="TOKEN_THRESHOLD_REACHED",
+                latch_halt=True,
+            )
+        if self._estimated_cost_usd >= self._config.max_estimated_cost_usd:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="COST_THRESHOLD_REACHED",
+                latch_halt=True,
+            )
+        if self._admitted_attempts >= self._config.max_admitted_attempts:
+            raise self._record_blocked_pre_send(
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                reason="MAX_ADMITTED_ATTEMPTS_REACHED",
+                latch_halt=True,
+            )
+
+    def _record_completed_usage(
+        self,
+        *,
+        attempt_id: int,
+        request: httpx.Request,
+        resp: httpx.Response,
+        body_bytes: bytes,
+        method: str,
+        safe_url: str,
+        model_id: str | None,
+        http_status: int,
+        usage: ParsedUsage,
+    ) -> httpx.Response:
+        attempt_cost = calculate_deepseek_cost_usd(
+            usage,
+            pricing=self._config.pricing,
+            pricing_tier=self._config.pricing_tier,
+        )
+        self._total_tokens += usage.total_tokens
+        self._estimated_cost_usd = (self._estimated_cost_usd + attempt_cost).quantize(
+            Decimal("0.000000001")
+        )
+
+        note = "OK"
+        if self._total_tokens >= self._config.max_total_tokens:
+            self._halted = True
+            self._halt_reason = "TOKEN_THRESHOLD_REACHED"
+            note = "OK_HALT_ON_TOKEN_THRESHOLD"
+        elif self._estimated_cost_usd >= self._config.max_estimated_cost_usd:
+            self._halted = True
+            self._halt_reason = "COST_THRESHOLD_REACHED"
+            note = "OK_HALT_ON_COST_THRESHOLD"
+
+        self._entries.append(
+            ExecutionLedgerEntry(
+                attempt_id=attempt_id,
+                timestamp_utc=_utc_now_iso(),
+                method=method,
+                url=safe_url,
+                model_id=model_id,
+                http_status=http_status,
+                usage_status="RECORDED",
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+                total_tokens=usage.total_tokens,
+                prompt_cache_hit_tokens=usage.prompt_cache_hit_tokens,
+                prompt_cache_miss_tokens=usage.prompt_cache_miss_tokens,
+                cache_split_source=usage.cache_split_source,
+                reasoning_tokens=usage.reasoning_tokens,
+                reasoning_tokens_status=usage.reasoning_tokens_status,
+                estimated_cost_usd=f"{attempt_cost:.9f}",
+                cumulative_admitted_attempts=self._admitted_attempts,
+                cumulative_total_tokens=self._total_tokens,
+                cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
+                halted=self._halted,
+                note=note,
+            )
+        )
+
+        safe_headers = [
+            (k, v)
+            for k, v in resp.headers.raw
+            if k.lower()
+            not in {b"content-encoding", b"content-length", b"transfer-encoding"}
+        ]
+        return httpx.Response(
+            status_code=http_status,
+            headers=safe_headers,
+            content=body_bytes,
+            request=request,
+        )
+
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         safe_url = _sanitized_url(request.url)
         method = request.method.upper()
         model_id = _extract_request_model(request)
 
         async with self._lock:
-            if self._halted:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason=f"GUARD_ALREADY_HALTED:{self._halt_reason or 'UNKNOWN'}",
-                    latch_halt=True,
-                )
-            if request.url.scheme.lower() != self._config.allowed_scheme:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason="UNAPPROVED_SCHEME",
-                    latch_halt=False,
-                )
-            if (request.url.host or "").lower() not in self._config.allowed_hosts:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason="UNAPPROVED_HOST",
-                    latch_halt=False,
-                )
-            if method != self._config.allowed_method:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason="UNAPPROVED_METHOD",
-                    latch_halt=False,
-                )
-            if request.url.path not in self._config.allowed_paths:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason="UNAPPROVED_PATH",
-                    latch_halt=False,
-                )
-            if model_id is None or model_id not in self._config.allowed_models:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason="UNAPPROVED_MODEL",
-                    latch_halt=False,
-                )
-            if self._total_tokens >= self._config.max_total_tokens:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason="TOKEN_THRESHOLD_REACHED",
-                    latch_halt=True,
-                )
-            if self._estimated_cost_usd >= self._config.max_estimated_cost_usd:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason="COST_THRESHOLD_REACHED",
-                    latch_halt=True,
-                )
-            if self._admitted_attempts >= self._config.max_admitted_attempts:
-                raise self._record_blocked_pre_send(
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    reason="MAX_ADMITTED_ATTEMPTS_REACHED",
-                    latch_halt=True,
-                )
+            self._validate_pre_send_unlocked(
+                request=request,
+                method=method,
+                safe_url=safe_url,
+                model_id=model_id,
+            )
             self._admitted_attempts += 1
             attempt_id = self._admitted_attempts
 
-        resp: httpx.Response | None = None
-        body_bytes: bytes | None = None
-        http_status: int | None = None
-        failure_reason: str | None = None
-        cancelled = False
-
-        try:
-            resp = await self._inner.handle_async_request(request)
-            http_status = resp.status_code
-            content_len = resp.headers.get("content-length")
-            if (
-                content_len is not None
-                and content_len.isdigit()
-                and int(content_len) > self._config.max_response_bytes
-            ):
-                raise _ResponseTooLargeError("Content-Length exceeds guard limit.")
-
-            chunks: list[bytes] = []
-            total_bytes = 0
-            async for chunk in resp.aiter_bytes():
-                total_bytes += len(chunk)
-                if total_bytes > self._config.max_response_bytes:
-                    raise _ResponseTooLargeError(
-                        "Streamed response exceeds guard limit."
-                    )
-                chunks.append(chunk)
-            body_bytes = b"".join(chunks)
-        except asyncio.CancelledError:
-            cancelled = True
-            failure_reason = "USAGE_UNKNOWN_CANCELLED_AFTER_ADMISSION"
-        except _ResponseTooLargeError:
-            failure_reason = "USAGE_UNKNOWN_RESPONSE_TOO_LARGE"
-        except httpx.TimeoutException:
-            failure_reason = "USAGE_UNKNOWN_TIMEOUT"
-        except httpx.TransportError:
-            failure_reason = "USAGE_UNKNOWN_TRANSPORT_ERROR"
-        except Exception as exc:
-            failure_reason = f"USAGE_UNKNOWN_UNEXPECTED:{type(exc).__name__}"
-        finally:
-            if resp is not None:
-                await resp.aclose()
-
-        async with self._lock:
-            if cancelled:
-                self._record_usage_unknown(
-                    attempt_id=attempt_id,
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    http_status=http_status,
-                    reason=failure_reason or "USAGE_UNKNOWN_CANCELLED_AFTER_ADMISSION",
-                )
-                raise asyncio.CancelledError
-
-            if failure_reason is not None or resp is None or body_bytes is None:
-                raise self._record_usage_unknown(
-                    attempt_id=attempt_id,
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    http_status=http_status,
-                    reason=failure_reason or "USAGE_UNKNOWN_TRANSPORT_FAILURE",
-                )
-
-            assert http_status is not None
-            if http_status >= 400:
-                raise self._record_usage_unknown(
-                    attempt_id=attempt_id,
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    http_status=http_status,
-                    reason=f"HTTP_ERROR_{http_status}",
-                )
+            resp: httpx.Response | None = None
+            body_bytes: bytes | None = None
+            http_status: int | None = None
+            failure_reason: str | None = None
+            settled = False
 
             try:
-                decoded = json.loads(body_bytes.decode("utf-8"))
-                usage = parse_validated_usage(decoded)
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-                raise self._record_usage_unknown(
+                try:
+                    resp = await self._inner.handle_async_request(request)
+                    http_status = resp.status_code
+                    content_len = resp.headers.get("content-length")
+                    if (
+                        content_len is not None
+                        and content_len.isdigit()
+                        and int(content_len) > self._config.max_response_bytes
+                    ):
+                        raise _ResponseTooLargeError(
+                            "Content-Length exceeds guard limit."
+                        )
+
+                    chunks: list[bytes] = []
+                    total_bytes = 0
+                    async for chunk in resp.aiter_bytes():
+                        total_bytes += len(chunk)
+                        if total_bytes > self._config.max_response_bytes:
+                            raise _ResponseTooLargeError(
+                                "Streamed response exceeds guard limit."
+                            )
+                        chunks.append(chunk)
+                    body_bytes = b"".join(chunks)
+                except asyncio.CancelledError:
+                    failure_reason = "USAGE_UNKNOWN_CANCELLED_AFTER_ADMISSION"
+                    raise
+                except _ResponseTooLargeError:
+                    failure_reason = "USAGE_UNKNOWN_RESPONSE_TOO_LARGE"
+                except httpx.TimeoutException:
+                    failure_reason = "USAGE_UNKNOWN_TIMEOUT"
+                except httpx.TransportError:
+                    failure_reason = "USAGE_UNKNOWN_TRANSPORT_ERROR"
+                except Exception as exc:
+                    failure_reason = f"USAGE_UNKNOWN_UNEXPECTED:{type(exc).__name__}"
+                finally:
+                    if resp is not None:
+                        try:
+                            await resp.aclose()
+                        except asyncio.CancelledError:
+                            if failure_reason is None:
+                                failure_reason = "USAGE_UNKNOWN_CANCELLED_DURING_CLOSE"
+                            raise
+                        except Exception as exc:
+                            if failure_reason is None:
+                                failure_reason = (
+                                    f"USAGE_UNKNOWN_CLOSE_ERROR:{type(exc).__name__}"
+                                )
+
+                if failure_reason is not None or resp is None or body_bytes is None:
+                    settled = True
+                    raise self._record_usage_unknown(
+                        attempt_id=attempt_id,
+                        method=method,
+                        url=safe_url,
+                        model_id=model_id,
+                        http_status=http_status,
+                        reason=failure_reason or "USAGE_UNKNOWN_TRANSPORT_FAILURE",
+                    )
+
+                assert http_status is not None
+                if self._config.block_redirects and 300 <= http_status < 400:
+                    settled = True
+                    raise self._record_usage_unknown(
+                        attempt_id=attempt_id,
+                        method=method,
+                        url=safe_url,
+                        model_id=model_id,
+                        http_status=http_status,
+                        reason=f"HTTP_REDIRECT_BLOCKED_{http_status}",
+                    )
+                if http_status >= 400:
+                    settled = True
+                    raise self._record_usage_unknown(
+                        attempt_id=attempt_id,
+                        method=method,
+                        url=safe_url,
+                        model_id=model_id,
+                        http_status=http_status,
+                        reason=f"HTTP_ERROR_{http_status}",
+                    )
+
+                try:
+                    decoded = json.loads(body_bytes.decode("utf-8"))
+                    usage = parse_validated_usage(decoded)
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                    settled = True
+                    raise self._record_usage_unknown(
+                        attempt_id=attempt_id,
+                        method=method,
+                        url=safe_url,
+                        model_id=model_id,
+                        http_status=http_status,
+                        reason="USAGE_UNKNOWN_INVALID_PAYLOAD",
+                    ) from None
+
+                settled = True
+                return self._record_completed_usage(
                     attempt_id=attempt_id,
+                    request=request,
+                    resp=resp,
+                    body_bytes=body_bytes,
                     method=method,
-                    url=safe_url,
+                    safe_url=safe_url,
                     model_id=model_id,
                     http_status=http_status,
-                    reason="USAGE_UNKNOWN_INVALID_PAYLOAD",
-                ) from None
-
-            attempt_cost = calculate_deepseek_cost_usd(
-                usage,
-                pricing=self._config.pricing,
-                pricing_tier=self._config.pricing_tier,
-            )
-            self._total_tokens += usage.total_tokens
-            self._estimated_cost_usd = (
-                self._estimated_cost_usd + attempt_cost
-            ).quantize(Decimal("0.000000001"))
-
-            note = "OK"
-            if self._total_tokens >= self._config.max_total_tokens:
-                self._halted = True
-                self._halt_reason = "TOKEN_THRESHOLD_REACHED"
-                note = "OK_HALT_ON_TOKEN_THRESHOLD"
-            elif self._estimated_cost_usd >= self._config.max_estimated_cost_usd:
-                self._halted = True
-                self._halt_reason = "COST_THRESHOLD_REACHED"
-                note = "OK_HALT_ON_COST_THRESHOLD"
-
-            self._entries.append(
-                ExecutionLedgerEntry(
-                    attempt_id=attempt_id,
-                    timestamp_utc=_utc_now_iso(),
-                    method=method,
-                    url=safe_url,
-                    model_id=model_id,
-                    http_status=http_status,
-                    usage_status="RECORDED",
-                    prompt_tokens=usage.prompt_tokens,
-                    completion_tokens=usage.completion_tokens,
-                    total_tokens=usage.total_tokens,
-                    prompt_cache_hit_tokens=usage.prompt_cache_hit_tokens,
-                    prompt_cache_miss_tokens=usage.prompt_cache_miss_tokens,
-                    reasoning_tokens=usage.reasoning_tokens,
-                    estimated_cost_usd=f"{attempt_cost:.9f}",
-                    cumulative_admitted_attempts=self._admitted_attempts,
-                    cumulative_total_tokens=self._total_tokens,
-                    cumulative_estimated_cost_usd=f"{self._estimated_cost_usd:.9f}",
-                    halted=self._halted,
-                    note=note,
+                    usage=usage,
                 )
-            )
-
-            safe_headers = [
-                (k, v)
-                for k, v in resp.headers.raw
-                if k.lower()
-                not in {b"content-encoding", b"content-length", b"transfer-encoding"}
-            ]
-            return httpx.Response(
-                status_code=http_status,
-                headers=safe_headers,
-                content=body_bytes,
-                request=request,
-            )
+            finally:
+                if not settled:
+                    settled = True
+                    self._record_usage_unknown(
+                        attempt_id=attempt_id,
+                        method=method,
+                        url=safe_url,
+                        model_id=model_id,
+                        http_status=http_status,
+                        reason=failure_reason or "USAGE_UNKNOWN_ABORTED",
+                    )
 
     async def aclose(self) -> None:
         await self._inner.aclose()
@@ -894,6 +1023,8 @@ class PreSendCancellationBarrier(httpx.AsyncBaseTransport):
         self._armed = False
         self.arrived = asyncio.Event()
         self.release = asyncio.Event()
+        self.entered_count = 0
+        self.cancelled_count = 0
 
     def arm_next_request(self) -> None:
         """Pause the next single DeepSeek call before it enters GuardedDeepSeekTransport."""
@@ -904,8 +1035,13 @@ class PreSendCancellationBarrier(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self._armed:
             self._armed = False
+            self.entered_count += 1
             self.arrived.set()
-            await self.release.wait()
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.cancelled_count += 1
+                raise
         return await self._inner.handle_async_request(request)
 
     async def aclose(self) -> None:
@@ -957,11 +1093,20 @@ def verify_synthetic_corpus(target_dir: Path) -> dict[str, str]:
     return digests
 
 
+def create_non_retrying_deepseek_transport(
+    *,
+    timeout_seconds: float = 60.0,
+) -> httpx.AsyncHTTPTransport:
+    """Construct live HTTP transport with retries and environment proxies disabled."""
+    del timeout_seconds
+    return httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+
+
 def create_guarded_coordinator_factory(
     deepseek_transport: httpx.AsyncBaseTransport,
     *,
     observer: ProductionObserver = NULL_OBSERVER,
-    client_timeout_seconds: float = 30.0,
+    client_timeout_seconds: float = 60.0,
 ) -> LauncherCoordinatorFactory:
     """Create a ServerLauncher coordinator factory injecting guarded DeepSeek HTTP transport."""
 
@@ -973,6 +1118,8 @@ def create_guarded_coordinator_factory(
         guarded_client = httpx.AsyncClient(
             timeout=client_timeout_seconds,
             transport=deepseek_transport,
+            follow_redirects=False,
+            trust_env=False,
         )
 
         async def _guarded_build_business(shared: SharedResources) -> BusinessBundle:
