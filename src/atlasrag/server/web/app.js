@@ -1113,12 +1113,19 @@ export function createDemoController(deps = {}) {
     return next;
   };
 
-  const fetchSessionWithTimeout = async (url, init) => {
+  const executeSessionRequestWithTimeout = async (url, init, operation) => {
     const controller = new AbortController();
     let timerId = null;
+    let activeResponse = null;
     const timeoutPromise = new Promise((_, reject) => {
       timerId = setTimeout(() => {
+        sessionOpSeq += 1;
         controller.abort();
+        try {
+          void activeResponse?.body?.cancel?.();
+        } catch {
+          // Ignore body cancel failures on already-closed or synthetic responses.
+        }
         reject(
           new Error(
             `SESSION_REQUEST_TIMEOUT: Session request timed out after ${sessionTimeoutMs} ms.`
@@ -1126,11 +1133,16 @@ export function createDemoController(deps = {}) {
         );
       }, sessionTimeoutMs);
     });
+    const runAttempt = async () => {
+      const res = await fetchImpl(url, { ...init, signal: controller.signal });
+      activeResponse = res;
+      if (typeof operation === "function") {
+        return await operation(res);
+      }
+      return res;
+    };
     try {
-      return await Promise.race([
-        fetchImpl(url, { ...init, signal: controller.signal }),
-        timeoutPromise,
-      ]);
+      return await Promise.race([runAttempt(), timeoutPromise]);
     } finally {
       if (timerId !== null) {
         clearTimeout(timerId);
@@ -1140,44 +1152,52 @@ export function createDemoController(deps = {}) {
 
   const createServerSessionUnlocked = async () => {
     const myOpSeq = ++sessionOpSeq;
-    const res = await fetchSessionWithTimeout("./api/v1/sessions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-AtlasRAG-Client": "web",
+    return await executeSessionRequestWithTimeout(
+      "./api/v1/sessions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-AtlasRAG-Client": "web",
+        },
+        body: JSON.stringify({ client_kind: "web" }),
       },
-      body: JSON.stringify({ client_kind: "web" }),
-    });
-    if (disposed || myOpSeq !== sessionOpSeq) {
-      throw new Error("SESSION_SUPERSEDED: Session creation was superseded.");
-    }
-    if (!res.ok) {
-      let apiErr = null;
-      try {
-        apiErr = parseApiErrorPayload(await res.json());
-      } catch {
-        apiErr = null;
+      async (res) => {
+        if (disposed || myOpSeq !== sessionOpSeq) {
+          throw new Error("SESSION_SUPERSEDED: Session creation was superseded.");
+        }
+        if (!res.ok) {
+          let apiErr = null;
+          try {
+            apiErr = parseApiErrorPayload(await res.json());
+          } catch {
+            apiErr = null;
+          }
+          if (disposed || myOpSeq !== sessionOpSeq) {
+            throw new Error("SESSION_SUPERSEDED: Session creation was superseded.");
+          }
+          throw new Error(
+            apiErr ? `${apiErr.error_code}: ${apiErr.message}` : `HTTP ${res.status}`
+          );
+        }
+        const created = await res.json();
+        if (disposed || myOpSeq !== sessionOpSeq) {
+          throw new Error("SESSION_SUPERSEDED: Session creation was superseded.");
+        }
+        if (
+          !isPlainObject(created) ||
+          typeof created.session_id !== "string" ||
+          !created.session_id.startsWith("web_")
+        ) {
+          throw new Error("Server returned an invalid session payload.");
+        }
+        sessionId = created.session_id;
+        sessionEpoch += 1;
+        renderSessionDisplay();
+        syncButtons();
+        return sessionId;
       }
-      throw new Error(
-        apiErr ? `${apiErr.error_code}: ${apiErr.message}` : `HTTP ${res.status}`
-      );
-    }
-    const created = await res.json();
-    if (disposed || myOpSeq !== sessionOpSeq) {
-      throw new Error("SESSION_SUPERSEDED: Session creation was superseded.");
-    }
-    if (
-      !isPlainObject(created) ||
-      typeof created.session_id !== "string" ||
-      !created.session_id.startsWith("web_")
-    ) {
-      throw new Error("Server returned an invalid session payload.");
-    }
-    sessionId = created.session_id;
-    sessionEpoch += 1;
-    renderSessionDisplay();
-    syncButtons();
-    return sessionId;
+    );
   };
 
   const ensureSession = (expectedInvocationSeq = null) =>
@@ -1233,7 +1253,7 @@ export function createDemoController(deps = {}) {
         // 3. Best-effort close old server session within bounded timeout without touching Redis.
         if (oldId) {
           try {
-            await fetchSessionWithTimeout(
+            await executeSessionRequestWithTimeout(
               `./api/v1/sessions/${encodeURIComponent(oldId)}`,
               {
                 method: "DELETE",

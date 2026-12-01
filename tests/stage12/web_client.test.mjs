@@ -1063,3 +1063,113 @@ test("WPA-F03: bounded session timeouts, New Session coalescing, cancel+New Sess
     controller.dispose();
   }
 });
+
+test("WP-A residual: session response-body parsing timeout covers stalled OK and error bodies and releases state cleanly", async () => {
+  let bodyMode = "ok";
+  let sessionCounter = 0;
+  let releaseStalledBody;
+  let stalledBodyCancelled = false;
+
+  const { elements, controller } = makeTestControllerHarness(
+    async (url, init = {}) => {
+      if (url.startsWith("./api/v1/status")) {
+        return okStatusResponse();
+      }
+      if (url === "./api/v1/sessions" && init.method === "POST") {
+        sessionCounter += 1;
+        const seq = sessionCounter;
+        if (bodyMode === "stalled_ok_body") {
+          const stalledResp = new Response(
+            new ReadableStream({
+              cancel() {
+                stalledBodyCancelled = true;
+              },
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } }
+          );
+          stalledResp.json = () =>
+            new Promise((resolve) => {
+              releaseStalledBody = () =>
+                resolve({
+                  session_id: "web_00000000000000000000000000000bad",
+                  client_kind: "web",
+                  created_at: "2026-11-30T00:00:00Z",
+                  expires_at: "2026-11-30T01:00:00Z",
+                });
+            });
+          return stalledResp;
+        }
+        if (bodyMode === "stalled_err_body") {
+          const stalledErrResp = {
+            ok: false,
+            status: 503,
+            body: { cancel: () => {} },
+            json: () => new Promise(() => {}),
+          };
+          return stalledErrResp;
+        }
+        return new Response(
+          JSON.stringify({
+            session_id: `web_000000000000000000000000000000b${seq}`,
+            client_kind: "web",
+            created_at: "2026-11-30T00:00:00Z",
+            expires_at: "2026-11-30T01:00:00Z",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.startsWith("./api/v1/sessions/") && init.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      if (url === "./api/v1/query/stream") {
+        const sid = JSON.parse(init.body).session_id;
+        return new Response(
+          streamFromChunks([
+            `event: accepted\ndata: {"trace_id":"t_body_rec","session_id":"${sid}"}\n\n`,
+            `event: final\ndata: {"trace_id":"t_body_rec","session_id":"${sid}","cache_status":"MISS","elapsed_ms":1.5,"response":{"answer_text":"BODY_TIMEOUT_RECOVERED","citations":[]}}\n\n`,
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      throw new Error(`Unexpected ${url}`);
+    },
+    { sessionTimeoutMs: 40 }
+  );
+
+  try {
+    await controller.init();
+    assert.equal(controller.getState().sessionId, "web_000000000000000000000000000000b1");
+
+    // 1. Headers arrive (201) but res.json() never resolves -> bounded timeout & lock release.
+    bodyMode = "stalled_ok_body";
+    await controller.newSession();
+    assert.equal(controller.getState().sessionId, null);
+    assert.equal(elements.newSessionBtn.disabled, false);
+    assert.equal(stalledBodyCancelled, true);
+    assert.ok(elements.invocationBanner.textContent.includes("SESSION_REQUEST_TIMEOUT"));
+
+    // 2. Error headers arrive (503) but error res.json() stalls -> bounded timeout & lock release.
+    bodyMode = "stalled_err_body";
+    await controller.newSession();
+    assert.equal(controller.getState().sessionId, null);
+    assert.equal(elements.newSessionBtn.disabled, false);
+    assert.ok(elements.invocationBanner.textContent.includes("SESSION_REQUEST_TIMEOUT"));
+
+    // 3. Delayed stale response resolving after timeout cannot overwrite current session, and next query succeeds.
+    bodyMode = "ok";
+    await controller.newSession();
+    const freshSid = controller.getState().sessionId;
+    assert.equal(freshSid, "web_000000000000000000000000000000b4");
+
+    releaseStalledBody();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(controller.getState().sessionId, freshSid);
+
+    elements.queryInput.value = "verify post-body-timeout recovery";
+    await controller.submitQuery();
+    assert.equal(controller.getState().currentQueryState, "Completed");
+    assert.equal(elements.answerBody.textContent, "BODY_TIMEOUT_RECOVERED");
+  } finally {
+    controller.dispose();
+  }
+});
