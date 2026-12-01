@@ -1,23 +1,69 @@
-# Stage 12 WP-B Execution Plan & Readiness Manifest (`PROPOSED / NOT_AUTHORIZED`)
+# Stage 12 WP-B Execution Bundle & Readiness Manifest (`READY_FOR_OWNER_APPROVAL / PAID_EXECUTION_NOT_AUTHORIZED`)
 
-Status: **WP-A Complete / WP-B Execution Plan Ready for Owner Review / Real Model & Paid Execution NOT_STARTED**
+Status: **WP-B0 Local Preparation & Offline Budget Qualification Complete / Paid Execution `PENDING_OWNER_APPROVAL`**
 
-> **Authorization Gate:** Zero Qwen/BGE model downloads, zero GPU initialization, zero real-corpus ingestion, and zero paid DeepSeek API requests are authorized until the owner explicitly approves this manifest and verifies live pricing at the WP-B start gate.
+> **Authorization Gate:** `Paid execution authorization: PENDING_OWNER_APPROVAL`. All live DeepSeek HTTP execution remains **fail-closed** (`OwnerAuthorizationError` / `DenyAllDeepSeekTransport`) until the owner explicitly authorizes WP-B1 execution with a live API key and confirms execution timing.
 
 ---
 
-## 1. Proposed Synthetic Fixture Manifest (`OD12-02`)
+## 1. WP-B0 Preparation Summary (`0` Paid API Calls Executed)
 
-Four non-sensitive English synthetic technical-manual files (`1,222` UTF-8 bytes total) written into an isolated temporary KB directory (never touching production KB or Stage 9 `12/12` artifacts) and ingested strictly through `atlasrag serve` / `atlasrag sync`:
+| Verification Dimension | Verified WP-B0 Evidence |
+|---|---|
+| Final WP-A Residual Correction | `executeSessionRequestWithTimeout` in [`src/atlasrag/server/web/app.js`](../../../src/atlasrag/server/web/app.js) bounds both `fetch` headers and `res.json()` response-body parsing cleanly; regression test in [`tests/stage12/web_client.test.mjs`](../../../tests/stage12/web_client.test.mjs) |
+| Isolated `indexing-embedding` Env | `/home/melon/.cache/atlasrag-wpb-venv` created via `uv sync --frozen --group indexing-embedding` (`pyproject.toml`, `uv.lock`, and repo `.venv` untouched); Python `3.11.16`, `torch==2.13.0+cu126`, `transformers==5.19.0`, `huggingface-hub==1.33.0`, `safetensors==0.8.0` |
+| Pinned Weight Snapshots (`local_files_only=True`) | `Qwen/Qwen3-Embedding-0.6B` rev `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` (`6` files, `1,207,469,240` bytes); `BAAI/bge-reranker-v2-m3` rev `953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e` (`6` files, `2,293,242,108` bytes) |
+| Real CUDA Initialization (`HF_HUB_OFFLINE=1`) | `NVIDIA GeForce RTX 3070 Laptop GPU`; `QwenEmbeddingProvider` (`1024` dims, norm `1.0`) + `BgeRerankerProvider` (`reranker_not_none=true`, scores `[0.547464, 2.2e-05]`); `model_init_elapsed_seconds=26.684` |
+| Measured Host VRAM / RAM Under Active Serving | Baseline VRAM `2,621` used / `5,400` free / `8,192` total MiB -> Serving VRAM `4,734` used / `3,287` free MiB (`torch` allocated `2,227.53 MiB`, reserved `2,252.0 MiB`); Baseline RAM `4,562 MiB` avail (`3,243 MiB` used, swap `818 MiB`) -> Serving RAM `2,325 MiB` avail (`5,480 MiB` used, swap `1,356 MiB`) |
+| Isolated 6-Container Infrastructure | Ephemeral Stage 10/12 Compose stack (`postgres`, `redis`, `etcd`, `minio`, `milvus`, `searxng`) with loopback bindings (`127.0.0.1`), `alembic upgrade head`, and `remaining=0` cleanup |
+| Synthetic 4-File Ingestion (`atlasrag sync`) | `4/4` files `READY` (`1,222` UTF-8 bytes, `13` total chunks), `knowledge_verified=true`, `/api/v1/status` reports `mode="SERVING"`, `ready=true`, `query_cache="ACTIVE"`, all 6 dependencies `"HEALTHY"` |
+| Lifecycle & DeepSeek Isolation | `atlasrag stop --json` returned `"status": "CLEAN_SHUTDOWN"`; `DenyAllDeepSeekTransport` recorded `0` DeepSeek HTTP calls |
+| Offline Budget Guard Qualification | [`tests/stage12/test_wpb_budget_guard.py`](../../../tests/stage12/test_wpb_budget_guard.py) passed all `30` test items covering the `15` mandatory guard scenarios |
 
-| File (`relative_source_path`) | `SourceType` | UTF-8 Bytes | Proposed SHA-256 | Expected Evidence & `SourceAnchor` |
-|---|---|---:|---|---|
-| `01_helios_overview.md` | `MD` | `473` | `32a89951e0b6f2df0e1aebd19a344bbb1e3413e909e12876d505b4dc19367717` | `TEXT_PARENT` + `TABLE`; `heading="Helios Gateway v2.4 Architecture"` / `"Telemetry & Ports"` (`warmup 18 seconds`, `helios-core-01`, port `9443`, port `8443`, `Sunday 02:00 UTC`) |
-| `02_helios_cache_policy.md` | `MD` | `249` | `567f7b3adb9ef9192e89f2cdce423b61bb0a84d99bf0bbfff8758818f20bf9ca` | `TEXT_PARENT`; `heading="Cache Parameters"` / `"Bypass Rules"` (`450 seconds`, `256 KiB`, `X-Helios-Bypass: 1`) |
-| `03_aurora_scheduler_notes.txt` | `TXT` | `305` | `8b8236284fcb5e74d42d63fdbd37b540b7a4525451116abcf5cbe4806b51785c` | `TEXT_PARENT`; `source_anchor=None` (`12 seconds`, `90 seconds`, `ops-aurora-oncall`, port `9443`) |
-| `04_borealis_storage.md` | `MD` | `195` | `e5f4cafcb827c45e3032885e92b4cbd4322130c42dc380eef214a80ada294e9d` | `TEXT_PARENT`; `heading="Retention & Integrity"` (`14 days`, `BLAKE3-256`, `zstd-level-3`); filter target & distractor |
+---
 
-### Proposed Exact File Contents (LF Line Endings)
+## 2. Frozen Pinned Local Model Snapshots
+
+| Role | Repo ID & Pinned Revision | Snapshot Path | Files | Exact Bytes | CUDA Verification |
+|---|---|---|---:|---:|---|
+| Embedding (`1024`-dim) | `Qwen/Qwen3-Embedding-0.6B` @ `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` | `/home/melon/.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-0.6B/snapshots/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` | `6` | `1,207,469,240` | `embed_query()` dim=`1024`, norm=`1.0` |
+| Reranker (`max_input_tokens=8192`) | `BAAI/bge-reranker-v2-m3` @ `953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e` | `/home/melon/.cache/huggingface/hub/models--BAAI--bge-reranker-v2-m3/snapshots/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e` | `6` | `2,293,242,108` | `score()` relevant `0.547464` > distractor `2.2e-05` |
+
+Both providers execute strictly in offline snapshot mode (`allow_download=False`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`), preventing silent runtime network pulls.
+
+---
+
+## 3. Verified Live Official DeepSeek API Pricing & Request Compatibility (`2026-12-01`)
+
+Verified directly against official DeepSeek documentation (`https://api-docs.deepseek.com/quick_start/pricing`, checked `2026-12-01T08:45:00Z`):
+
+- **Active Model Identifier:** `deepseek-flash` (backing `DeepSeek-V4.1-Flash-1017`, `1M` context, `384K` max output; OpenAI-compatible `POST https://api.deepseek.com/v1/chat/completions`).
+- **Token Pricing (USD per 1M tokens):**
+
+| Pricing Tier & UTC Window | Input (Cache Hit) | Input (Cache Miss) | Output |
+|---|---:|---:|---:|
+| **Peak** (`01:00–04:00` & `06:00–10:00` UTC Mon–Fri, excl. CN public holidays) | `$0.006` | `$0.30` | `$1.20` |
+| **Off-Peak** (all other UTC hours & weekends, 50% discount) | `$0.003` | `$0.15` | `$0.60` |
+
+- **Production Request Compatibility Check (`src/atlasrag/providers/generation/deepseek.py`):**
+  - All production requests use `temperature=0.0`, `response_format={"type": "json_object"}`, `stream=False`, and non-thinking mode.
+  - All three system/user prompts (`DeepSeekQueryRewriteProvider._SYSTEM`, `DeepSeekGenerationProvider` `UNTRUSTED_EVIDENCE_DATA_JSON`, `DeepSeekSummaryProvider._SYSTEM`) explicitly include `"JSON"`, satisfying DeepSeek `json_object` rules.
+  - Budget guard accounts for `usage.prompt_tokens`, `usage.completion_tokens`, `usage.total_tokens`, `usage.prompt_cache_hit_tokens`, `usage.prompt_cache_miss_tokens`, and optional `usage.completion_tokens_details.reasoning_tokens` cleanly, using conservative peak rates unless `pricing_tier="off_peak"` is verified at run start.
+
+---
+
+## 4. Frozen Synthetic Corpus Manifest (`OD12-02`) & Verified Ingestion
+
+Four non-sensitive English synthetic files (`1,222` UTF-8 bytes total) materialized and integrity-verified by [`tests/stage12/wpb_harness.py`](../../../tests/stage12/wpb_harness.py), then ingested exclusively via `atlasrag sync`:
+
+| File (`relative_source_path`) | `SourceType` | UTF-8 Bytes | Verified SHA-256 | Ingestion Status (`WP-B0`) | Indexed Chunks |
+|---|---|---:|---|---|---:|
+| `01_helios_overview.md` | `MD` | `473` | `32a89951e0b6f2df0e1aebd19a344bbb1e3413e909e12876d505b4dc19367717` | `READY` | `5` |
+| `02_helios_cache_policy.md` | `MD` | `249` | `567f7b3adb9ef9192e89f2cdce423b61bb0a84d99bf0bbfff8758818f20bf9ca` | `READY` | `4` |
+| `03_aurora_scheduler_notes.txt` | `TXT` | `305` | `8b8236284fcb5e74d42d63fdbd37b540b7a4525451116abcf5cbe4806b51785c` | `READY` | `2` |
+| `04_borealis_storage.md` | `MD` | `195` | `e5f4cafcb827c45e3032885e92b4cbd4322130c42dc380eef214a80ada294e9d` | `READY` | `2` |
+
+### Exact File Contents (LF Line Endings)
 
 - **`01_helios_overview.md`** (`473` bytes):
   ```markdown
@@ -60,77 +106,46 @@ Four non-sensitive English synthetic technical-manual files (`1,222` UTF-8 bytes
 
 ---
 
-## 2. Frozen Registered Browser Query Plan (`8` Submissions Max)
+## 5. Frozen Registered Browser Query Plan (`8` Submissions Max)
 
-Resolves the earlier `6` / `7` / `8` submission-count ambiguity: **exactly 8 browser submissions** (`Sub-1`..`Sub-8`) are registered for WP-B real execution (`6` core RAG/cache/Web assertions + `1` mid-stream Cancel exercise + `1` post-cancel recovery verification):
+Exactly `8` browser submissions (`Sub-1`..`Sub-8`) are registered for WP-B1 live execution once owner authorization is granted:
 
-| # | Browser Tab / Session | Query & `QueryFilters` | Expected Cache | Expected Outcome & Key Evidence | Est. DeepSeek HTTP Calls (Nominal) |
-|---|---|---|---|---|---|
-| `Sub-1` | Page A (`Session A`) | `"What is the Helios Gateway telemetry port and maintenance window?"` with `filters={"source_type":"MD","file_name":"01_helios_overview.md"}` | `MISS` | Local filtered RAG; answer cites `9443` & `Sunday 02:00 UTC`; `[L1]` `01_helios_overview.md` (`heading="Telemetry & Ports"`) | `2` (1 rewrite + 1 gen) |
-| `Sub-2` | Page A (`Session A`) | `"Which telemetry port does Aurora Batch Scheduler depend on, and what are Aurora's heartbeat interval and Helios Gateway's warmup time?"` (`filters=null`) | `MISS` | Cross-doc synthesis (`9443`, `12 seconds`, `18 seconds`); `[L1]` & `[L2]` covering `.md` + `.txt` (`source_anchor=None` on `.txt`) | `2` (1 rewrite + 1 gen) |
-| `Sub-3` | Page A (`Session A`) | Exact repeat of `Sub-1` (query + filters unchanged) | `HIT` | Redis Query Cache `HIT`; SSE omits retrieval/gen stages; new `trace_id` | `0` |
-| — | Page A -> `New Session` / Page B (`Session B`) | Session reset / second browser tab | — | `Session B` (`web_* != Session A`); `Session A` unchanged | `0` |
-| `Sub-4` | Page B (`Session B`) | Exact repeat of `Sub-1` (`Session B`) | `MISS` | Proves cross-session Redis isolation against `Session A` | `2` |
-| `Sub-5` | Page B (`Session B`) | Exact repeat of `Sub-1` (`Session B`) | `HIT` | Same-session Redis cache hit in `Session B`; new `trace_id` | `0` |
-| `Sub-6` | Page B (`Session B`) | `"What HTTP status code number is defined for Too Many Requests in RFC 6585?"` (`filters=null`) | `MISS` | Local `INSUFFICIENT` -> `ROUTING: WEB` -> `SearXNG` + `DirectWebEvidenceStrategy`; `[W*]` Web citation (`https://`); uncached (`WEB_INVOKED`) | `2` (`sanitized-content`: 0 summary calls) |
-| `Sub-7` | Page B (`Session B`) | `"Summarize Borealis Snapshot Store retention, checksum algorithm, and compression level."` (`filters={"file_name":"04_borealis_storage.md"}`), then click **Cancel** mid-stream | Cancelled | Browser `AbortController` + server disconnect settlement (`active_queries` -> `0`); UI shows `Cancelled` with non-settled notice | `0–2` (depends on abort instant) |
-| `Sub-8` | Page B (`Session B`) | `"What are Helios Edge Cache default TTL, max object size, and bypass header?"` (`filters=null`) | `MISS` | Verifies healthy post-cancel pipeline recovery (`450 seconds`, `256 KiB`, `X-Helios-Bypass: 1`, `[L1]` `02_helios_cache_policy.md`) | `2` |
+| # | Session | Query & `QueryFilters` | Expected Cache | Expected Outcome & Evidence | Cancellation Policy | Nominal DeepSeek Calls |
+|---|---|---|---|---|---|---:|
+| `Sub-1` | `Session A` | `"What is the Helios Gateway telemetry port and maintenance window?"` (`{"source_type":"MD","file_name":"01_helios_overview.md"}`) | `MISS` | Local filtered RAG (`9443`, `Sunday 02:00 UTC`, `[L1]` `01_helios_overview.md`) | — | `2` |
+| `Sub-2` | `Session A` | `"Which telemetry port does Aurora Batch Scheduler depend on, and what are Aurora's heartbeat interval and Helios Gateway's warmup time?"` (`null`) | `MISS` | Cross-doc synthesis (`9443`, `12 seconds`, `18 seconds`, `.md` + `.txt` with `source_anchor=None`) | — | `2` |
+| `Sub-3` | `Session A` | Exact repeat of `Sub-1` | `HIT` | Redis Query Cache `HIT`; new `trace_id`; `0` LLM calls | — | `0` |
+| `Sub-4` | `Session B` | Exact repeat of `Sub-1` (`Session B` after `New Session` / tab 2) | `MISS` | Cross-session Redis isolation vs `Session A` | — | `2` |
+| `Sub-5` | `Session B` | Exact repeat of `Sub-1` (`Session B`) | `HIT` | Same-session Redis cache hit in `Session B` | — | `0` |
+| `Sub-6` | `Session B` | `"What HTTP status code number is defined for Too Many Requests in RFC 6585?"` (`null`) | `MISS` | Local `INSUFFICIENT` -> Web (`SearXNG` + `sanitized-content` `DirectWebEvidenceStrategy`); `[W*]` Web citation (`429`); uncached | — | `2` (`0` summary calls) |
+| `Sub-7` | `Session B` | `"Summarize Borealis Snapshot Store retention, checksum algorithm, and compression level."` (`{"file_name":"04_borealis_storage.md"}`), then click **Cancel** | `CANCELLED` | `PreSendCancellationBarrier` pauses deterministically *before* guarded DeepSeek admission so UI **Cancel** aborts cleanly (`active_queries -> 0`) with `0` DeepSeek HTTP spend and guard remaining unhalted | Deterministic pre-admission barrier | `0` |
+| `Sub-8` | `Session B` | `"What are Helios Edge Cache default TTL, max object size, and bypass header?"` (`null`) | `MISS` | Post-cancel healthy recovery (`450 seconds`, `256 KiB`, `X-Helios-Bypass: 1`, `[L1]`) | — | `2` |
 
-### Offline vs Paid Scenario Boundary
-- **Offline Zero-Cost (`0` paid API calls, verified cleanly in WP-A — NEVER rerun against DeepSeek):** XSS payload sanitization (`<script>`, `<img onerror>`, `[bad](javascript:...)`), unsafe citation scheme rejection (`javascript:`), `source_anchor=null` non-fabrication, `404 SESSION_NOT_FOUND` non-replay, `Host`/`Origin`/CSP/traversal rejection, `BLOCKED`/`MAINTENANCE`/`SHUTTING_DOWN` gates, strict SSE truncation/duplicate-final guards, and session-timeout/coalescing races.
-- **Zero-LLM Live Ops (`0` DeepSeek calls):** `/api/v1/status` dependency/mode observation, CLI `atlasrag sync`, and CLI `atlasrag stop` (`CLEAN_SHUTDOWN` receipt).
-
----
-
-## 3. Inspected Production Provider Configuration & HTTP Attempt Bounds
-
-Verified against [`src/atlasrag/runtime/production.py`](../../src/atlasrag/runtime/production.py) and [`src/atlasrag/providers/generation/deepseek.py`](../../src/atlasrag/providers/generation/deepseek.py):
-
-- **Query Rewrite (`DeepSeekQueryRewriteProvider`):**
-  - `model_id = config.models.query_model_id` (proposed: `deepseek-flash`), `temperature=0.0`, `response_format={"type":"json_object"}`, `max_tokens=256`, `max_retries=1` (up to `2` HTTP attempts per `rewrite()` call).
-  - Driven by `QueryConstructionService` (up to `3` attempts) -> worst-case `3 x 2 = 6` HTTP attempts per `MISS`.
-- **Answer Generation (`DeepSeekGenerationProvider`):**
-  - `model_id = config.models.generation_model_id` (proposed: `deepseek-flash`), `temperature=0.0`, `response_format={"type":"json_object"}`, `max_tokens=1024`, `max_retries=2` (up to `3` HTTP attempts per `generate()` call).
-  - Driven by `AnswerProfile(max_regenerations=1)` (initial + up to `1` review regeneration) -> worst-case `2 x 3 = 6` HTTP attempts per `MISS`.
-- **Web Evidence (`answer.web_evidence_strategy`):**
-  - Proposed: `"sanitized-content"` -> `DirectWebEvidenceStrategy` (`WebEvidenceProfile.top_k=5`, `fetch_timeout_seconds=5.0`, `total_content_chars=12000`) -> **`0`** `DeepSeekSummaryProvider` HTTP calls (note: `"summary"` would construct `DeepSeekSummaryProvider` with `max_retries=2, max_tokens=1024` and must remain disabled).
-- **Corrective Retry (`RETRY_LOCAL`):** `0` DeepSeek calls (`construct_query` is not rerun).
-- **Cache `HIT` (`SessionQueryCache`):** `0` DeepSeek calls.
-- **Total DeepSeek HTTP Envelope across `8` Registered Submissions:** `10–12` nominal HTTP calls; hard admission cap **`24`** HTTP requests.
+- **Total Nominal Envelope:** `10` DeepSeek HTTP calls (`5` `MISS` x `2` calls each, `0` summary calls via `web_evidence_strategy="sanitized-content"`).
+- **Hard Admission Ceiling:** `24` HTTP attempts (`>= 25`th blocked pre-send).
+- **Hard Cumulative Thresholds:** `40,000` combined tokens or `USD 0.10` estimated cost (blocking subsequent dispatches pre-send).
 
 ---
 
-## 4. Executable Budget Guard Proposal (`OD12-03` Gate Design)
+## 6. Budget Guard Architecture & Fail-Closed Contract
 
-Implement solely inside the WP-B execution harness/runner by wrapping `SharedResources.deepseek_http: httpx.AsyncClient` with a dedicated `httpx.AsyncBaseTransport` wrapper (leaving production providers [`deepseek.py`](../../src/atlasrag/providers/generation/deepseek.py) untouched):
+Implemented strictly in acceptance modules [`tests/stage12/wpb_harness.py`](../../../tests/stage12/wpb_harness.py) without modifying production providers, domain schemas, or LangGraph state:
 
-1. **Pre-Transmission Admission Gate (Fail-Closed):**
-   - Intercept every outgoing `POST` to `api.deepseek.com` inside the transport wrapper *before* transmitting bytes to the network.
-   - Maintain a lock-protected monotonic counter of admitted HTTP attempts across initial calls, provider HTTP retries (`429/5xx/timeout`), `QueryConstructionService` retries, and `AnswerProfile` regenerations.
-   - Once admitted count reaches **`24`**, reject the 25th attempt *prior to socket send* (`0` network bytes transmitted on attempt 25) and latch a global `halted = True` flag so no subsequent retries or queued queries fire.
-2. **Exact Returned Usage Accounting & Unknown-Usage Fail-Closed Handling:**
-   - Parse `response.json().get("usage")` on every completed HTTP `200` response and extract integer `prompt_tokens`, `completion_tokens`, and `total_tokens`.
-   - Never estimate or claim `byte_length / 3` as a token upper bound. If `usage` is missing or malformed on a `200`, record explicit `usage_status = "USAGE_UNKNOWN"` and latch `halted = True` immediately to block further paid HTTP admissions.
-3. **Stopping Thresholds vs Provider Billing Distinction:**
-   - Check cumulative tokens >= **`40,000`** combined tokens or cumulative estimated cost >= **`USD 0.10`** (evaluated strictly against current official DeepSeek pricing verified at the WP-B authorization gate, not cached Stage 9 numbers) after every HTTP response.
-   - **Important distinction:** Client-side thresholds prevent any *further* HTTP dispatch once crossed; they do not cancel an already in-flight HTTP request previously admitted before the threshold was reached.
-4. **No Auto-Reruns & Redacted Execution Ledger:**
-   - On `401/403`, `402`/billing failure, `USAGE_UNKNOWN`, admission cap, or stopping threshold breach, abort the run cleanly without automatic retry loops.
-   - Emit a redacted JSON ledger recording per-attempt timestamp, sanitized URL host/path (Authorization header and query secrets stripped), HTTP status, token usage / `USAGE_UNKNOWN`, cumulative call count, cumulative tokens, and estimated USD cost.
-5. **Mandatory Offline Qualification Before Live Spend:**
-   - Before setting any real `DEEPSEEK_API_KEY`, qualify the transport guard against `httpx.MockTransport` proving: (a) 24 requests succeed and the 25th request is blocked pre-wire; (b) `USAGE_UNKNOWN` stops subsequent dispatches; (c) `40,000` tokens / `USD 0.10` halt subsequent dispatches; (d) zero API keys appear in ledger output.
+- **`BudgetGuardBlockedError(ResourceExhaustedError)`:** Maps to `ErrorCode.RESOURCE_EXHAUSTED` (HTTP `503`) and is NOT a subclass of `DependencyError`, `ProviderResponseError`, `ValidationError`, `httpx.TimeoutException`, or `httpx.TransportError`, preventing automatic retry storms across `DeepSeek*Provider`, `QueryConstructionService`, and `AnswerRunner`.
+- **Pre-Send Gate (Lock-Protected):** Enforces `https`, host `api.deepseek.com`, method `POST`, paths `{"/v1/chat/completions", "/chat/completions"}`, model `deepseek-flash`, unhalted latch, `admitted_attempts < 24`, `total_tokens < 40_000`, and `estimated_cost_usd < $0.10` *prior to socket transmission*.
+- **Bounded Response Read & Accounting:** Streams response via `aiter_bytes()` enforcing `max_response_bytes=1_048_576`, closes upstream response stream in `finally`, validates exact nonnegative integer `usage` fields without heuristics, and returns a redacted `httpx.Response`.
+- **Fail-Closed `USAGE_UNKNOWN` Latch:** Missing/malformed `usage`, non-JSON bodies, oversized responses, HTTP `>= 400` (`401`/`402`/`403`/`429`/`5xx`), timeouts, transport errors, and post-admission cancellations latch `usage_unknown=True` and `halted=True` permanently for the run.
+- **Injection Path:** `create_guarded_coordinator_factory(...)` plugs directly into `ServerLauncher(..., coordinator_factory=...)` -> `ApplicationComposition.start(build_business=...)`, replacing only `SharedResources.deepseek_http` while closing the injected `httpx.AsyncClient` during `on_shutdown_settled` (and startup failure).
 
 ---
 
-## 5. Environment & Resource Preparation Plan
+## 7. Preconditions & Fail-Closed Entry Gate for WP-B1 (Not Authorized Here)
 
-- **Python Environment:** Authorize `uv sync --frozen --group indexing-embedding` in a dedicated local runtime checkout/venv only when WP-B is approved (do not mutate Stage 1–12 WP-A lockfile/pyproject verification baseline).
-- **Pinned Local Models (`allow_download=False` at Runtime):**
-  - `Qwen/Qwen3-Embedding-0.6B` revision `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` (`1024` dims, FP16)
-  - `BAAI/bge-reranker-v2-m3` revision `953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e` (FP16)
-  - Pre-download exact pinned snapshots into `~/.cache/huggingface/hub/` cleanly *before* launching `atlasrag serve`.
-- **Hardware & Container Preflight:**
-  - Design-time host baseline (`2026-11-30`): `NVIDIA GeForce RTX 3070 Laptop GPU` (`8,192 MiB` total / `~4,599 MiB` free VRAM) and WSL2 memory (`7.6 GiB` total / `~4.4 GiB` available, `2.0 GiB` swap).
-  - Re-run fresh `nvidia-smi`, `free -m`, and `docker ps` preflight before starting WP-B; ensure sufficient VRAM (`>= 3,500 MiB` free) and WSL2 RAM (`>= 3.5 GiB` available) to co-host Qwen + BGE FP16 alongside isolated Docker `postgres`, `redis`, `etcd`, `minio`, `milvus`, and `searxng`.
-- **Clean Shutdown & Teardown:**
-  - Stop via `atlasrag stop` (verify `CLEAN_SHUTDOWN` receipt and lock removal), tear down isolated WP-B Compose containers/volumes (`remaining=0`), delete temporary WP-B KB directory, and re-verify Stage 9 artifact integrity (`12/12 PASS`).
+Any future WP-B1 execution harness must enforce `assert_paid_execution_authorized(RealExecutionAuthorization(...))` (`OwnerAuthorizationError` until satisfied):
+
+1. Explicit owner authorization (`approved=True`, `allow_paid_deepseek=True`, non-placeholder `approval_reference`).
+2. Confirmed official pricing snapshot timestamp (`pricing_confirmed_at_utc`) and `web_evidence_strategy="sanitized-content"`.
+3. Non-empty, non-placeholder live `DEEPSEEK_API_KEY`.
+4. Passing WP-B0 offline qualification suite (`tests/stage12/test_wpb_budget_guard.py`, `30 passed`) and WP-B0 real GPU/infra preparation (`scripts/stage12_wpb_prepare.sh`, `remaining=0`).
+
+**Current Authorization State:** `Paid execution authorization: PENDING_OWNER_APPROVAL`
