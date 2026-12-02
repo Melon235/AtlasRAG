@@ -1882,7 +1882,7 @@ def _read_run_finished_event(journal_path: Path) -> dict[str, Any]:
     ]
     run_finished_events = [ev for ev in lines if ev.get("event_type") == "RUN_FINISHED"]
     assert len(run_finished_events) == 1
-    return run_finished_events[0]
+    return dict(run_finished_events[0])
 
 
 def test_d12_r03_failure_and_shutdown_receipt_consistency(tmp_path: Path) -> None:
@@ -2077,11 +2077,19 @@ def test_d12_r03_failure_and_shutdown_receipt_consistency(tmp_path: Path) -> Non
         run_error=None,
     )
     assert status_e == "PASSED"
-    assert resolve_wpb1_run_status(j_e.journal_path, all_submissions_passed=True) == "PASSED"
+    assert (
+        resolve_wpb1_run_status(j_e.journal_path, all_submissions_passed=True)
+        == "PASSED"
+    )
     rep_e = json.loads(j_e.report_path.read_text(encoding="utf-8"))
     ev_e = _read_run_finished_event(j_e.journal_path)
     assert ev_e["status"] == rep_e["run_finished"]["status"] == "PASSED"
-    assert ev_e["stop_receipt"] == rep_e["run_finished"]["stop_receipt"] == rep_e["stop_receipt"] == clean_payload
+    assert (
+        ev_e["stop_receipt"]
+        == rep_e["run_finished"]["stop_receipt"]
+        == rep_e["stop_receipt"]
+        == clean_payload
+    )
 
 
 def test_local_first_profile_manifest_and_no_unexpected_web_guards() -> None:
@@ -2146,7 +2154,9 @@ def test_local_first_profile_manifest_and_no_unexpected_web_guards() -> None:
             "web_links": [],
             "raw_sse_summary": {"progress": [{"stage": "ROUTING", "status": "ANSWER"}]},
         },
-        observed_events=[{"invocation_id": "trace-ok", "stage": "DENSE", "status": "OK"}],
+        observed_events=[
+            {"invocation_id": "trace-ok", "stage": "DENSE", "status": "OK"}
+        ],
     )
     with pytest.raises(AssertionError, match="Unexpected Web invocation"):
         assert_no_unexpected_web_invocation(
@@ -2156,7 +2166,9 @@ def test_local_first_profile_manifest_and_no_unexpected_web_guards() -> None:
                 "web_citations": [],
                 "canonical_web_citations": [],
                 "web_links": [],
-                "raw_sse_summary": {"progress": [{"stage": "ROUTING", "status": "WEB"}]},
+                "raw_sse_summary": {
+                    "progress": [{"stage": "ROUTING", "status": "WEB"}]
+                },
             }
         )
     with pytest.raises(AssertionError, match="Unexpected Web invocation"):
@@ -2169,7 +2181,9 @@ def test_local_first_profile_manifest_and_no_unexpected_web_guards() -> None:
                 "web_links": [],
                 "raw_sse_summary": {"progress": []},
             },
-            observed_events=[{"invocation_id": "trace-web-obs", "stage": "WEB", "status": "OK"}],
+            observed_events=[
+                {"invocation_id": "trace-web-obs", "stage": "WEB", "status": "OK"}
+            ],
         )
     with pytest.raises(AssertionError):
         assert_no_unexpected_web_invocation(
@@ -2182,4 +2196,3 @@ def test_local_first_profile_manifest_and_no_unexpected_web_guards() -> None:
                 "raw_sse_summary": {"progress": []},
             }
         )
-

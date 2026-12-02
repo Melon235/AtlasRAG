@@ -266,7 +266,10 @@ async def test_clean_v1_rows_pass_reconciliation_under_v2_runtime_so_planner_can
         index=index,
         clock=lambda: NOW,
     )
-    assert await service_v2.reconcile_current(stored.document_id) is CurrentRepairOutcome.CLEAN
+    assert (
+        await service_v2.reconcile_current(stored.document_id)
+        is CurrentRepairOutcome.CLEAN
+    )
 
     # Missing derived v1 rows under v2 runtime must still fail closed.
     index.rows.clear()

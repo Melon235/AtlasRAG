@@ -436,14 +436,20 @@ async def test_s12_wpb1_zero_paid_real_retrieval_and_web_diagnostics(
                     for obs_ev in captured_obs:
                         for cand in obs_ev.get("candidates", []):
                             cid = cand["identity"]
-                            if cid not in resolved_obs_identities and cid in chunks_by_id:
+                            if (
+                                cid not in resolved_obs_identities
+                                and cid in chunks_by_id
+                            ):
                                 resolved_obs_identities[cid] = {
                                     "file_name": chunks_by_id[cid]["file_name"],
                                     "chunk_type": chunks_by_id[cid]["chunk_type"],
                                     "section_path": chunks_by_id[cid]["section_path"],
                                 }
                         for sid in obs_ev.get("selected_identities", []):
-                            if sid not in resolved_obs_identities and sid in chunks_by_id:
+                            if (
+                                sid not in resolved_obs_identities
+                                and sid in chunks_by_id
+                            ):
                                 resolved_obs_identities[sid] = {
                                     "file_name": chunks_by_id[sid]["file_name"],
                                     "chunk_type": chunks_by_id[sid]["chunk_type"],
@@ -790,7 +796,9 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
                 captured_v1["shared"] = updated
                 return await build_default_business(updated)
 
-            coord_v1 = await ApplicationComposition(cfg_v1).start(build_business=_build_v1)
+            coord_v1 = await ApplicationComposition(cfg_v1).start(
+                build_business=_build_v1
+            )
             try:
                 res_v1 = await coord_v1.run_maintenance()
                 assert res_v1.serving_safety.value == "SAFE_TO_SERVE", res_v1
@@ -812,6 +820,7 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
                     filters=QueryFilters.model_validate(sub1.filters),
                 )
                 local_profile = LocalEvidenceProfile()
+                assert shared_v1.reranker is not None
                 rerank_v1 = RerankerService(
                     provider=shared_v1.reranker,
                     profile=local_profile,
@@ -833,7 +842,8 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
                 reranked_v1 = await rerank_v1.rerank(
                     fused_v1, original_query=sub1_req.original_query
                 )
-                assert reranked_v1.candidates[0].scores.rerank_score < 0.5
+                top_score_v1 = reranked_v1.candidates[0].scores.rerank_score
+                assert top_score_v1 is not None and top_score_v1 < 0.5
 
                 # Seed stale query cache entry in Redis.
                 req_turn = UserTurnRequest(
@@ -849,7 +859,9 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
                     req_h,
                     CachedQueryResult(
                         created_at=datetime.now(UTC),
-                        final_response=FinalResponse(answer_text="stale-v1", citations=()),
+                        final_response=FinalResponse(
+                            answer_text="stale-v1", citations=()
+                        ),
                     ),
                     ttl_seconds=300,
                     write_fence=stale_fence,
@@ -873,12 +885,16 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
                 captured_v2["shared"] = updated
                 return await build_default_business(updated)
 
-            coord_v2 = await ApplicationComposition(cfg_v2).start(build_business=_build_v2)
+            coord_v2 = await ApplicationComposition(cfg_v2).start(
+                build_business=_build_v2
+            )
             try:
-                assert coord_v2.gate.mode is RuntimeMode.BLOCKED
+                mode_before_recover = coord_v2.gate.mode
+                assert mode_before_recover is RuntimeMode.BLOCKED
                 res_v2 = await coord_v2.recover()
                 assert res_v2.serving_safety.value == "SAFE_TO_SERVE", res_v2
-                assert coord_v2.gate.mode is RuntimeMode.SERVING
+                mode_after_recover = coord_v2.gate.mode
+                assert mode_after_recover is RuntimeMode.SERVING
                 shared_v2: SharedResources = captured_v2["shared"]
 
                 expected_active_ids: set[str] = set()
@@ -891,7 +907,9 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
                     for doc in docs_v2:
                         assert doc.ingestion_status is IngestionStatus.READY
                         assert doc.current_revision_id is not None
-                        assert doc.current_revision_id != revs_v1[doc.relative_source_path]
+                        assert (
+                            doc.current_revision_id != revs_v1[doc.relative_source_path]
+                        )
                         assert doc.current_pipeline_fingerprint == fp_v2
                         revs_v2[doc.relative_source_path] = doc.current_revision_id
                         rev_chunks = await unit.chunks.list_for_revision(
@@ -942,14 +960,18 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
                 snapshot_v2 = await PublishedRevisionSnapshotService(
                     lambda: PostgresUnitOfWork(shared_v2.pool)
                 ).load()
-                unfiltered_expr = RetrievalFilterCompiler().compile(
-                    RetrievalScopeBuilder().build(
-                        LocalRetrievalRequest(
-                            original_query="q", retrieval_query="q", filters=None
-                        )
-                    ),
-                    snapshot_v2,
-                ).expression
+                unfiltered_expr = (
+                    RetrievalFilterCompiler()
+                    .compile(
+                        RetrievalScopeBuilder().build(
+                            LocalRetrievalRequest(
+                                original_query="q", retrieval_query="q", filters=None
+                            )
+                        ),
+                        snapshot_v2,
+                    )
+                    .expression
+                )
                 active_bm25 = await shared_v2.milvus.search_bm25(
                     "Helios Aurora Borealis telemetry retention TTL",
                     filter_expression=unfiltered_expr,
@@ -960,6 +982,7 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
 
                 # Verify Sub-1 achieves >= 0.5 SUFFICIENT under Option B.
                 local_profile = LocalEvidenceProfile()
+                assert shared_v2.reranker is not None
                 rerank_v2 = RerankerService(
                     provider=shared_v2.reranker,
                     profile=local_profile,
@@ -981,16 +1004,20 @@ async def test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation(
                 reranked_v2 = await rerank_v2.rerank(
                     fused_v2, original_query=sub1_req_v2.original_query
                 )
-                assert reranked_v2.candidates[0].scores.rerank_score >= 0.5
+                top_score_v2 = reranked_v2.candidates[0].scores.rerank_score
+                assert top_score_v2 is not None and top_score_v2 >= 0.5
                 expanded_v2 = await ParentContextService(
                     lambda: PostgresUnitOfWork(shared_v2.pool),
                     cache=shared_v2.redis_provider,
                     cache_enabled=True,
                     cache_ttl_seconds=300,
-                ).expand(UniqueEvidenceSelector(profile=local_profile).select(reranked_v2))
+                ).expand(
+                    UniqueEvidenceSelector(profile=local_profile).select(reranked_v2)
+                )
                 suff_v2 = await DeterministicEvidenceSufficiency(
                     profile=DeterministicSufficiencyProfile()
                 ).assess(sub1_req_v2, reranked_v2, expanded_v2)
+                assert suff_v2.evidence_status is not None
                 assert suff_v2.evidence_status.value == "SUFFICIENT"
             finally:
                 await coord_v2.shutdown()
@@ -1039,19 +1066,11 @@ class _EvidenceReadingMockTransport(httpx.AsyncBaseTransport):
                 None,
             )
             aurora_cid = next(
-                (
-                    i["citation_id"]
-                    for i in local_items
-                    if "12 seconds" in i["content"]
-                ),
+                (i["citation_id"] for i in local_items if "12 seconds" in i["content"]),
                 None,
             )
             warmup_cid = next(
-                (
-                    i["citation_id"]
-                    for i in local_items
-                    if "18 seconds" in i["content"]
-                ),
+                (i["citation_id"] for i in local_items if "18 seconds" in i["content"]),
                 None,
             )
             cache_cid = next(
@@ -1123,15 +1142,26 @@ class _EvidenceReadingMockTransport(httpx.AsyncBaseTransport):
             else:
                 parts.append("Insufficient verified evidence to answer.")
 
-            content = json.dumps({"answer_text": " ".join(parts), "used_citation_ids": cites})
+            content = json.dumps(
+                {"answer_text": " ".join(parts), "used_citation_ids": cites}
+            )
             self.calls.append({"purpose": "GENERATION", "cites": cites})
             return httpx.Response(
                 200,
                 json={
                     "id": "mock-gen",
                     "model": "deepseek-flash",
-                    "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}],
-                    "usage": {"prompt_tokens": 80, "completion_tokens": 25, "total_tokens": 105},
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": content},
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 80,
+                        "completion_tokens": 25,
+                        "total_tokens": 105,
+                    },
                 },
             )
 
@@ -1143,8 +1173,14 @@ class _EvidenceReadingMockTransport(httpx.AsyncBaseTransport):
             json={
                 "id": "mock-rw",
                 "model": "deepseek-flash",
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}],
-                "usage": {"prompt_tokens": 30, "completion_tokens": 15, "total_tokens": 45},
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": content}}
+                ],
+                "usage": {
+                    "prompt_tokens": 30,
+                    "completion_tokens": 15,
+                    "total_tokens": 45,
+                },
             },
         )
 
@@ -1257,7 +1293,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                     log_level="warning",
                 )
                 uv_server = uvicorn.Server(uv_config)
-                uv_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+                setattr(uv_server, "install_signal_handlers", lambda: None)
 
                 async def _serve_loop() -> None:
                     await uv_server.serve()
@@ -1276,14 +1312,20 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                             await asyncio.sleep(0.05)
 
                     loop = asyncio.get_running_loop()
-                    shot_dir_env = os.environ.get("ATLASRAG_WPB1_CHROMIUM_SHOT_DIR", "").strip()
-                    shot_dir = Path(shot_dir_env) if shot_dir_env else (tmp_path / "shots")
+                    shot_dir_env = os.environ.get(
+                        "ATLASRAG_WPB1_CHROMIUM_SHOT_DIR", ""
+                    ).strip()
+                    shot_dir = (
+                        Path(shot_dir_env) if shot_dir_env else (tmp_path / "shots")
+                    )
 
                     def _run_chromium() -> dict[str, Any]:
                         results: dict[str, Any] = {}
                         with sync_playwright() as p:
                             browser = p.chromium.launch(headless=True)
-                            context = browser.new_context(viewport={"width": 1280, "height": 900})
+                            context = browser.new_context(
+                                viewport={"width": 1280, "height": 900}
+                            )
                             context.add_init_script(_SSE_CAPTURE_INIT_SCRIPT)
                             console_errors: list[str] = []
                             try:
@@ -1317,7 +1359,8 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     timeout=15_000,
                                 )
                                 session_a = (
-                                    page_a.locator("#session-id-display").text_content() or ""
+                                    page_a.locator("#session-id-display").text_content()
+                                    or ""
                                 ).strip()
                                 assert session_a.startswith("web_")
 
@@ -1356,10 +1399,13 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     )
                                     sse = _extract_sse_summary(latest_cap)
                                     ans = (
-                                        page.locator("#answer-body").text_content() or ""
+                                        page.locator("#answer-body").text_content()
+                                        or ""
                                     ).strip()
                                     c_stat = (
-                                        page.locator("#cache-status-display").text_content()
+                                        page.locator(
+                                            "#cache-status-display"
+                                        ).text_content()
                                         or ""
                                     ).strip()
                                     loc_cites = _verify_canonical_local_citations(
@@ -1368,7 +1414,9 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     web_cites = _verify_canonical_web_citations(
                                         sse["final"]
                                     )
-                                    shot = _save_shot(page, shot_dir, spec.submission_id)
+                                    shot = _save_shot(
+                                        page, shot_dir, spec.submission_id
+                                    )
                                     rec: dict[str, Any] = {
                                         "submission_id": spec.submission_id,
                                         "trace_id": trace_id,
@@ -1403,16 +1451,28 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 r1, t1 = _run_sub(page_a, "Sub-1", None)
                                 assert r1["runtime_state"] == "Completed"
                                 assert r1["cache_status"] == "MISS"
-                                assert "9443" in r1["answer_text"] and "Sunday 02:00 UTC" in r1["answer_text"]
-                                assert "01_helios_overview.md" in r1["local_citation_files"]
+                                assert (
+                                    "9443" in r1["answer_text"]
+                                    and "Sunday 02:00 UTC" in r1["answer_text"]
+                                )
+                                assert (
+                                    "01_helios_overview.md"
+                                    in r1["local_citation_files"]
+                                )
 
                                 r2, t2 = _run_sub(page_a, "Sub-2", t1)
                                 assert r2["runtime_state"] == "Completed"
                                 assert r2["cache_status"] == "MISS"
                                 for tok in ("9443", "12 seconds", "18 seconds"):
                                     assert tok in r2["answer_text"], (tok, r2)
-                                assert "01_helios_overview.md" in r2["local_citation_files"]
-                                assert "03_aurora_scheduler_notes.txt" in r2["local_citation_files"]
+                                assert (
+                                    "01_helios_overview.md"
+                                    in r2["local_citation_files"]
+                                )
+                                assert (
+                                    "03_aurora_scheduler_notes.txt"
+                                    in r2["local_citation_files"]
+                                )
 
                                 r3, _t3 = _run_sub(page_a, "Sub-3", t2)
                                 assert r3["cache_status"] == "HIT"
@@ -1429,7 +1489,10 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 )
                                 r4, t4 = _run_sub(page_b, "Sub-4", None)
                                 assert r4["cache_status"] == "MISS"
-                                assert "9443" in r4["answer_text"] and "Sunday 02:00 UTC" in r4["answer_text"]
+                                assert (
+                                    "9443" in r4["answer_text"]
+                                    and "Sunday 02:00 UTC" in r4["answer_text"]
+                                )
 
                                 r5, t5 = _run_sub(page_b, "Sub-5", t4)
                                 assert r5["cache_status"] == "HIT"
@@ -1508,11 +1571,20 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 r8, _t8 = _run_sub(page_b, "Sub-8", t7)
                                 assert r8["runtime_state"] == "Completed"
                                 assert r8["cache_status"] == "MISS"
-                                for tok in ("450 seconds", "256 KiB", "X-Helios-Bypass: 1"):
+                                for tok in (
+                                    "450 seconds",
+                                    "256 KiB",
+                                    "X-Helios-Bypass: 1",
+                                ):
                                     assert tok in r8["answer_text"], (tok, r8)
-                                assert "02_helios_cache_policy.md" in r8["local_citation_files"]
+                                assert (
+                                    "02_helios_cache_policy.md"
+                                    in r8["local_citation_files"]
+                                )
 
-                                assert len(mock_transport.calls) == 8, mock_transport.calls
+                                assert len(mock_transport.calls) == 8, (
+                                    mock_transport.calls
+                                )
                                 assert console_errors == [], console_errors
                                 results = {
                                     "acceptance_profile": WPB_LOCAL_FIRST_PROFILE_ID,
@@ -1545,4 +1617,3 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
     finally:
         await deepseek_client.aclose()
         ownership_module.canonical_lock_path = orig_lock_fn
-

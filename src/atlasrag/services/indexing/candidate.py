@@ -57,8 +57,7 @@ def _validate_runtime(
         or index.embedding_dimension != identity.dimension
         or index.analyzer != config.part_i.bm25_analyzer
         or not device_matches
-        or config.part_i.representation_version
-        not in SUPPORTED_REPRESENTATION_VERSIONS
+        or config.part_i.representation_version not in SUPPORTED_REPRESENTATION_VERSIONS
     ):
         raise ConfigurationError
     return RepresentationBuilder(

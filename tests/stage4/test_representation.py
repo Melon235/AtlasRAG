@@ -181,7 +181,9 @@ def test_version_drift_and_forged_profile_fail_before_build() -> None:
         representation_profile_for_version("representation-v3")
 
 
-def test_v2_table_representation_enriches_section_path_and_preserves_canonical() -> None:
+def test_v2_table_representation_enriches_section_path_and_preserves_canonical() -> (
+    None
+):
     """Option B v2 representation contextualizes TABLE text with section_path without mutating chunks."""
     table = table_chunk(TableSliceMode.FULL)
     assert table.table_slice is not None

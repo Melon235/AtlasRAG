@@ -33,7 +33,8 @@ def metadata() -> IndexStructuredMetadataV1:
 
 
 @pytest.mark.parametrize(
-    "model", [RepresentationProfileV1, RepresentationProfileV2, IndexStructuredMetadataV1]
+    "model",
+    [RepresentationProfileV1, RepresentationProfileV2, IndexStructuredMetadataV1],
 )
 def test_schema_version_is_strict_integer_one(model: Any) -> None:
     values = (
@@ -238,7 +239,9 @@ def test_profile_rejects_unknown_schema_strategy_and_version(
     with pytest.raises(ValidationError):
         RepresentationProfileV1.model_validate(updates)
     with pytest.raises(ValidationError):
-        RepresentationProfileV2.model_validate({"representation_version": "representation-v3"})
+        RepresentationProfileV2.model_validate(
+            {"representation_version": "representation-v3"}
+        )
 
 
 def test_forged_unknown_fields_in_nested_metadata_fail_closed() -> None:

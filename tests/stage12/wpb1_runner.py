@@ -1632,9 +1632,7 @@ def assert_no_unexpected_web_invocation(
     sse_prog = sse_summary.get("progress") or []
     trace_id = scenario_record.get("trace_id")
     matching_obs = [
-        ev
-        for ev in observed_events
-        if trace_id and ev.get("invocation_id") == trace_id
+        ev for ev in observed_events if trace_id and ev.get("invocation_id") == trace_id
     ]
     for ev in [*sse_prog, *matching_obs]:
         stage = str(ev.get("stage", ""))
@@ -2467,4 +2465,3 @@ def finalize_wpb1_run_journal(
         stop_receipt=normalized_receipt,
     )
     return run_status
-

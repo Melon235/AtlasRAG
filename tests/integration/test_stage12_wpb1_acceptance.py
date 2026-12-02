@@ -516,13 +516,11 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
 
         diag = json.loads(diag_file.read_text(encoding="utf-8"))
         guard_final = diag["guard"]
-        expected_ids = tuple(
-            sub.submission_id for sub in WPB_LOCAL_FIRST_SUBMISSIONS
-        )
+        expected_ids = tuple(sub.submission_id for sub in WPB_LOCAL_FIRST_SUBMISSIONS)
         assert len(browser_results["submissions"]) == len(expected_ids) == 7
-        assert [
-            sub["submission_id"] for sub in browser_results["submissions"]
-        ] == list(expected_ids)
+        assert [sub["submission_id"] for sub in browser_results["submissions"]] == list(
+            expected_ids
+        )
         assert all(sub["assertions_passed"] for sub in browser_results["submissions"])
         assert int(guard_final["admitted_attempts"]) <= 24
         assert guard_final["usage_unknown"] is False
