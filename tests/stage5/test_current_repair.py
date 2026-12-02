@@ -239,3 +239,37 @@ async def test_duplicate_current_rows_are_repaired_not_blocked(tmp_path: Path) -
     index.rows.append(index.rows[0].model_copy())
     outcome = await service.reconcile_current(stored.document_id)
     assert outcome is CurrentRepairOutcome.REPAIRED
+
+
+@pytest.mark.asyncio
+async def test_clean_v1_rows_pass_reconciliation_under_v2_runtime_so_planner_can_upgrade(
+    tmp_path: Path,
+) -> None:
+    uow_factory, stored, service_v1, _, index, embedding = published(tmp_path)
+    await service_v1.reconcile_current(stored.document_id)
+    assert index.rows
+
+    runtime_v1 = config()
+    runtime_v2 = runtime_v1.model_copy(
+        update={
+            "part_i": runtime_v1.part_i.model_copy(
+                update={"representation_version": "representation-v2"}
+            )
+        }
+    )
+    from atlasrag.services.sync.current_repair import CurrentIndexRepairService
+
+    service_v2 = CurrentIndexRepairService(
+        uow_factory,
+        runtime=runtime_v2,
+        embedding=embedding,
+        index=index,
+        clock=lambda: NOW,
+    )
+    assert await service_v2.reconcile_current(stored.document_id) is CurrentRepairOutcome.CLEAN
+
+    # Missing derived v1 rows under v2 runtime must still fail closed.
+    index.rows.clear()
+    with pytest.raises(CurrentRepairBlockedError) as caught:
+        await service_v2.reconcile_current(stored.document_id)
+    assert caught.value.code == "PIPELINE_NOT_REPRODUCIBLE"

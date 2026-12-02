@@ -15,10 +15,7 @@ from pydantic import ValidationError
 from atlasrag.config.fingerprint import pipeline_fingerprint
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.errors import CanonicalDataError, InvariantViolationError
-from atlasrag.domain.indexing.models import (
-    EmbeddingModelIdentity,
-    RepresentationProfileV1,
-)
+from atlasrag.domain.indexing.models import EmbeddingModelIdentity
 from atlasrag.domain.ingestion.chunks import ChunkRecord, RetrievalRole
 from atlasrag.domain.ingestion.document import DocumentContainer
 from atlasrag.domain.ingestion.validation import ValidationOutcome
@@ -32,7 +29,11 @@ from atlasrag.services.indexing.records import (
     build_retrieval_record,
     map_retrieval_record_to_milvus,
 )
-from atlasrag.services.indexing.representation import RepresentationBuilder
+from atlasrag.services.indexing.representation import (
+    SUPPORTED_REPRESENTATION_VERSIONS,
+    RepresentationBuilder,
+    representation_profile_for_version,
+)
 from atlasrag.services.ingestion.chunking import ChunkingProfile
 from atlasrag.services.ingestion.mapping import (
     ChunkStrategyMetadataV1,
@@ -106,7 +107,10 @@ class CurrentIndexRepairService:
             self._runtime
         ):
             raise CurrentRepairBlockedError("PIPELINE_NOT_REPRODUCIBLE")
-        if self._runtime.part_i.representation_version != "representation-v1":
+        if (
+            self._runtime.part_i.representation_version
+            not in SUPPORTED_REPRESENTATION_VERSIONS
+        ):
             raise CurrentRepairBlockedError("REPRESENTATION_NOT_REPRODUCIBLE")
         try:
             identity = EmbeddingModelIdentity.model_validate(self._embedding.identity)
@@ -147,6 +151,23 @@ class CurrentIndexRepairService:
             ):
                 raise CurrentRepairBlockedError("CHUNK_STRATEGY_NOT_REPRODUCIBLE")
 
+    def _effective_representation_version(self, stored: StoredDocument) -> str:
+        """Resolve stored document representation version when matching a known pipeline."""
+        for version in SUPPORTED_REPRESENTATION_VERSIONS:
+            if version == self._runtime.part_i.representation_version:
+                candidate = self._runtime
+            else:
+                candidate = self._runtime.model_copy(
+                    update={
+                        "part_i": self._runtime.part_i.model_copy(
+                            update={"representation_version": version}
+                        )
+                    }
+                )
+            if stored.current_pipeline_fingerprint == pipeline_fingerprint(candidate):
+                return version
+        return self._runtime.part_i.representation_version
+
     async def _load(self, document_id: str) -> tuple[_Current, dict[str, str]]:
         async with self._uow_factory() as unit:
             stored = await unit.documents.get_by_id(document_id)
@@ -170,7 +191,7 @@ class CurrentIndexRepairService:
         expected = expected_current_projection(
             document,
             chunks,
-            representation_version=self._runtime.part_i.representation_version,
+            representation_version=self._effective_representation_version(stored),
         )
         return (
             _Current(
@@ -216,7 +237,9 @@ class CurrentIndexRepairService:
             if chunk.retrieval_role is RetrievalRole.RETRIEVABLE
         )
         builder = RepresentationBuilder(
-            RepresentationProfileV1(),
+            representation_profile_for_version(
+                self._runtime.part_i.representation_version
+            ),
             representation_version=self._runtime.part_i.representation_version,
         )
         for start in range(0, len(retrievable), self._batch_size):

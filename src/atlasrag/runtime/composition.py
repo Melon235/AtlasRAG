@@ -23,10 +23,7 @@ from atlasrag.domain.errors import (
     DependencyUnavailableError,
     RuntimeBootstrapFailedError,
 )
-from atlasrag.domain.indexing.models import (
-    EmbeddingModelIdentity,
-    RepresentationProfileV1,
-)
+from atlasrag.domain.indexing.models import EmbeddingModelIdentity
 from atlasrag.domain.observation import NULL_OBSERVER, ProductionObserver
 from atlasrag.domain.requests import UserTurnRequest
 from atlasrag.domain.results import FinalResponse
@@ -67,6 +64,9 @@ from atlasrag.runtime.resources import (
     ResourceGuard,
 )
 from atlasrag.runtime.tasks import InFlightTaskRegistry
+from atlasrag.services.indexing.representation import (
+    SUPPORTED_REPRESENTATION_VERSIONS,
+)
 from atlasrag.services.ingestion.chunking import DEFAULT_CHUNKER_BEHAVIOR_VERSION
 from atlasrag.services.sync.models import (
     GlobalSafetyResult,
@@ -77,7 +77,7 @@ from atlasrag.services.sync.source_safety import SourceSafetyResult
 
 _T = TypeVar("_T")
 _MODEL_DEVICE_PATTERN = re.compile(r"^(?:cpu|cuda(?::[0-9]+)?)$")
-_SUPPORTED_REPRESENTATION_VERSION = RepresentationProfileV1().representation_version
+_SUPPORTED_REPRESENTATION_VERSIONS = SUPPORTED_REPRESENTATION_VERSIONS
 _SUPPORTED_WEB_EVIDENCE_STRATEGIES = frozenset(
     {"sanitized-content", "direct", "summary"}
 )
@@ -139,7 +139,7 @@ def validate_runtime_composition_config(config: RuntimeConfig) -> None:
         part_i.loader_behavior_version != "loader-v1"
         or part_i.parser_behavior_version != "parser-v1"
         or part_i.chunker_behavior_version != DEFAULT_CHUNKER_BEHAVIOR_VERSION
-        or part_i.representation_version != _SUPPORTED_REPRESENTATION_VERSION
+        or part_i.representation_version not in _SUPPORTED_REPRESENTATION_VERSIONS
         or part_i.embedding_dimension != QWEN_DIMENSION
         or part_i.bm25_analyzer != "standard"
         or part_i.milvus_schema_version != "schema-v1"

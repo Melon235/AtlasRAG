@@ -41,6 +41,11 @@ from atlasrag.domain.ingestion.chunks import (
 from atlasrag.domain.ingestion.document import DocumentMetadata, ParseInfo
 from atlasrag.domain.ingestion.enums import ElementType, ParseOutcome, ParseReliability
 from atlasrag.domain.ingestion.source import derive_document_id, derive_revision_id
+from atlasrag.domain.observation import (
+    ObservationStage,
+    ObservedCandidate,
+    ProductionObservation,
+)
 from atlasrag.domain.requests import UserTurnRequest
 from atlasrag.providers.cache.redis import RedisCacheProvider
 from atlasrag.providers.embedding.qwen import (
@@ -93,17 +98,26 @@ from stage12.wpb1_runner import (
     GuardIpcClient,
     _render_server_child_script,
     _unused_port,
+    assert_no_unexpected_web_invocation,
     build_frozen_manifest,
     build_live_startup_diagnostics,
     claim_one_shot_execution,
     execute_registered_submissions_in_chromium,
+    finalize_wpb1_run_journal,
+    normalize_shutdown_receipt,
     parse_live_execution_env,
+    resolve_wpb1_run_status,
+    serialize_production_observation,
     spawn_wpb1_server,
+    stop_wpb1_server_and_capture_receipt,
     validate_effective_runtime_config,
     verify_manifest_and_authorization,
 )
 from stage12.wpb_harness import (
     PLACEHOLDER_API_KEY,
+    WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS,
+    WPB_LOCAL_FIRST_PROFILE_ID,
+    WPB_LOCAL_FIRST_SUBMISSIONS,
     WPB_REGISTERED_SUBMISSIONS,
     BudgetGuardBlockedError,
     BudgetGuardConfig,
@@ -192,6 +206,9 @@ def _sample_prod_config(knowledge_dir: Path) -> RuntimeConfig:
             ),
             "answer": cfg.answer.model_copy(
                 update={"web_evidence_strategy": "sanitized-content"}
+            ),
+            "part_i": cfg.part_i.model_copy(
+                update={"representation_version": "representation-v2"}
             ),
         }
     )
@@ -347,6 +364,16 @@ def test_wpb1_manifest_binding_and_authorization_rejections(tmp_path: Path) -> N
     )
     with pytest.raises(OwnerAuthorizationError, match="query_cache_enabled"):
         validate_effective_runtime_config(bad_cfg_cache, expected_device="cuda")
+
+    bad_cfg_repr = good_cfg.model_copy(
+        update={
+            "part_i": good_cfg.part_i.model_copy(
+                update={"representation_version": "representation-v1"}
+            )
+        }
+    )
+    with pytest.raises(OwnerAuthorizationError, match="representation_version"):
+        validate_effective_runtime_config(bad_cfg_repr, expected_device="cuda")
 
     # Materially altered manifest fields still fail closed
     bad_model = dataclasses.replace(
@@ -929,7 +956,7 @@ async def test_wpb1_journal_settlement_persistence_failure_halts_permanently_and
             journal.journal_path,
             guard_snapshot=snap_dict,
             expected_submission_ids=tuple(
-                sub.submission_id for sub in WPB_REGISTERED_SUBMISSIONS
+                sub.submission_id for sub in WPB_LOCAL_FIRST_SUBMISSIONS
             ),
         )
 
@@ -1588,22 +1615,33 @@ def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) 
         journal.journal_path,
         guard_snapshot=guard_snap,
         expected_submission_ids=tuple(
-            sub.submission_id for sub in WPB_REGISTERED_SUBMISSIONS
+            sub.submission_id for sub in WPB_LOCAL_FIRST_SUBMISSIONS
         ),
     )
     journal.record_run_finished(status="PASSED", stop_receipt=stop_receipt)
     report = json.loads(journal.report_path.read_text(encoding="utf-8"))
-    assert len(results["submissions"]) == 8
+    assert results["acceptance_profile"] == WPB_LOCAL_FIRST_PROFILE_ID
+    assert results["deferred_submissions"] == WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS
+    assert len(results["submissions"]) == 7
+    assert [sub["submission_id"] for sub in results["submissions"]] == [
+        "Sub-1",
+        "Sub-2",
+        "Sub-3",
+        "Sub-4",
+        "Sub-5",
+        "Sub-7",
+        "Sub-8",
+    ]
     assert all(sub["assertions_passed"] for sub in results["submissions"])
-    assert guard_snap["admitted_attempts"] == 10
+    assert guard_snap["admitted_attempts"] == 8
     assert guard_snap["usage_unknown"] is False
     assert guard_snap["halted"] is False
     assert diag["barrier_entered_count"] == 1
     assert diag["barrier_cancelled_count"] == 1
-    assert len(list(shots_dir.glob("*.png"))) == 8
+    assert len(list(shots_dir.glob("*.png"))) == 7
     assert report["qualification_kind"] == "mock_browser_e2e"
-    assert report["admitted_attempts"] == 10
-    assert report["settled_attempts"] == 10
+    assert report["admitted_attempts"] == 8
+    assert report["settled_attempts"] == 8
     assert report["unresolved_admissions"] == []
 
     serialized_report = json.dumps({"results": results, "diag": diag, "report": report})
@@ -1707,6 +1745,7 @@ def test_wpb1_live_startup_diagnostics_serializes_pydantic_model_identities(
     )
     compile(deny_script, "<wpb1-deny-script>", "exec")
     assert "build_live_startup_diagnostics(" in deny_script
+    assert "serialize_production_observation(" in deny_script
     assert "dataclasses.asdict(raw_emb.identity)" not in deny_script
     assert "DenyAllDeepSeekTransport()" in deny_script
 
@@ -1732,6 +1771,7 @@ def test_wpb1_live_startup_diagnostics_serializes_pydantic_model_identities(
     )
     compile(live_script, "<wpb1-live-script>", "exec")
     assert "build_live_startup_diagnostics(" in live_script
+    assert "serialize_production_observation(" in live_script
     assert "create_non_retrying_deepseek_transport(" in live_script
     assert "Missing live DEEPSEEK_API_KEY" in live_script
 
@@ -1761,3 +1801,385 @@ def test_wpb1_live_startup_diagnostics_serializes_pydantic_model_identities(
             offline_deny_deepseek=True,
         ):
             pass
+
+
+def test_serialize_production_observation_preserves_diagnostic_fields() -> None:
+    """TeeObserver serialization preserves candidates, selections, latency, attempt, and invocation."""
+    obs = ProductionObservation(
+        stage=ObservationStage.RERANKER,
+        status="OK",
+        candidates=(
+            ObservedCandidate(
+                identity="chunk-1",
+                rank=1,
+                score=0.4125,
+                document_id="doc-1",
+            ),
+            ObservedCandidate(
+                identity="chunk-2",
+                rank=2,
+                score=0.103,
+                document_id="doc-1",
+            ),
+        ),
+        selected_identities=("parent-1",),
+        latency_ms=42.1239,
+        degraded=False,
+        invocation_id="trace-123",
+        attempt_index=2,
+    )
+    serialized = serialize_production_observation(obs)
+    assert serialized == {
+        "invocation_id": "trace-123",
+        "stage": "RERANKER",
+        "status": "OK",
+        "degraded": False,
+        "attempt_index": 2,
+        "latency_ms": 42.124,
+        "selected_identities": ["parent-1"],
+        "candidates": [
+            {
+                "identity": "chunk-1",
+                "rank": 1,
+                "score": 0.4125,
+                "document_id": "doc-1",
+            },
+            {
+                "identity": "chunk-2",
+                "rank": 2,
+                "score": 0.103,
+                "document_id": "doc-1",
+            },
+        ],
+    }
+    encoded = json.dumps(serialized)
+    assert json.loads(encoded) == serialized
+
+
+def _new_journal(tmp_path: Path, name: str) -> DurableAcceptanceJournal:
+    run_dir = tmp_path / name
+    journal = DurableAcceptanceJournal(
+        run_dir=run_dir,
+        execution_id=f"exec-{name}",
+        manifest_digest="a" * 64,
+        mode="mock",
+    )
+    journal.record_run_started(
+        qualified_commit=FAKE_COMMIT,
+        claim_files=(),
+        approval_reference=MOCK_SYNTHETIC_APPROVAL_REFERENCE,
+        approval_provenance=MOCK_SYNTHETIC_APPROVAL_PROVENANCE,
+        offline_qualification_evidence_id=MOCK_SYNTHETIC_QUALIFICATION_ID,
+    )
+    return journal
+
+
+def _read_run_finished_event(journal_path: Path) -> dict[str, Any]:
+    lines = [
+        json.loads(line)
+        for line in journal_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    run_finished_events = [ev for ev in lines if ev.get("event_type") == "RUN_FINISHED"]
+    assert len(run_finished_events) == 1
+    return run_finished_events[0]
+
+
+def test_d12_r03_failure_and_shutdown_receipt_consistency(tmp_path: Path) -> None:
+    """D12-R03: All 5 failure/success classification and stop_receipt consistency cases."""
+    clean_payload = {
+        "status": "CLEAN_SHUTDOWN",
+        "shutdown_ms": 14,
+        "in_flight_drained": True,
+    }
+
+    # (a) Failure before any browser submission starts -> FAILED, no fake CLEAN_SHUTDOWN
+    j_a = _new_journal(tmp_path, "case_a")
+    state_a = tmp_path / "state_a"
+    state_a.mkdir()
+    status_a = finalize_wpb1_run_journal(
+        journal=j_a,
+        journal_path=j_a.journal_path,
+        all_submissions_passed=False,
+        stop_receipt=None,
+        run_error="RuntimeError: precheck failed before submissions",
+    )
+    assert status_a == "FAILED"
+    rep_a = json.loads(j_a.report_path.read_text(encoding="utf-8"))
+    ev_a = _read_run_finished_event(j_a.journal_path)
+    assert ev_a["status"] == "FAILED"
+    assert ev_a["stop_receipt"] is None
+    assert rep_a["run_finished"]["status"] == "FAILED"
+    assert rep_a["run_finished"]["stop_receipt"] is None
+    assert rep_a["stop_receipt"] is None
+
+    # (b) Failure during first submission (assertions_passed=False) + CLEAN_SHUTDOWN -> FAILED
+    j_b = _new_journal(tmp_path, "case_b")
+    state_b = tmp_path / "state_b"
+    state_b.mkdir()
+    j_b.record_scenario_started(
+        submission_id="sub1",
+        session_id="sess-a",
+        session_label="Session A",
+        expected_cache="MISS",
+    )
+    j_b.record_scenario_completed(
+        {"submission_id": "sub1", "assertions_passed": False, "error": "AMBIGUOUS"}
+    )
+    holder_b: dict[str, Any] = {}
+    receipt_b = stop_wpb1_server_and_capture_receipt(
+        run_cli_stop=lambda: (EXIT_OK, json.dumps(clean_payload), ""),
+        wait_proc=lambda _timeout: EXIT_OK,
+        state_dir=state_b,
+        journal=j_b,
+        stop_receipt_out=holder_b,
+        raise_on_failure=True,
+    )
+    status_b = finalize_wpb1_run_journal(
+        journal=j_b,
+        journal_path=j_b.journal_path,
+        all_submissions_passed=False,
+        stop_receipt=holder_b,
+        run_error="AssertionError: sub1 failed",
+    )
+    assert status_b == "FAILED"
+    rep_b = json.loads(j_b.report_path.read_text(encoding="utf-8"))
+    ev_b = _read_run_finished_event(j_b.journal_path)
+    assert receipt_b == clean_payload
+    assert ev_b["stop_receipt"] == clean_payload
+    assert rep_b["run_finished"]["stop_receipt"] == clean_payload
+    assert rep_b["stop_receipt"] == clean_payload
+    assert ev_b["status"] == rep_b["run_finished"]["status"] == "FAILED"
+
+    # (c) Failure after at least one passed submission -> PARTIAL_FAILURE + CLEAN_SHUTDOWN
+    j_c = _new_journal(tmp_path, "case_c")
+    state_c = tmp_path / "state_c"
+    state_c.mkdir()
+    j_c.record_scenario_started(
+        submission_id="sub1",
+        session_id="sess-a",
+        session_label="Session A",
+        expected_cache="MISS",
+    )
+    j_c.record_scenario_completed({"submission_id": "sub1", "assertions_passed": True})
+    j_c.record_scenario_started(
+        submission_id="sub2",
+        session_id="sess-a",
+        session_label="Session A",
+        expected_cache="MISS",
+    )
+    j_c.record_scenario_completed(
+        {"submission_id": "sub2", "assertions_passed": False, "error": "timeout"}
+    )
+    holder_c: dict[str, Any] = {}
+    stop_wpb1_server_and_capture_receipt(
+        run_cli_stop=lambda: (EXIT_OK, json.dumps(clean_payload), ""),
+        wait_proc=lambda _timeout: EXIT_OK,
+        state_dir=state_c,
+        journal=j_c,
+        stop_receipt_out=holder_c,
+        raise_on_failure=True,
+    )
+    status_c = finalize_wpb1_run_journal(
+        journal=j_c,
+        journal_path=j_c.journal_path,
+        all_submissions_passed=False,
+        stop_receipt=holder_c,
+        run_error="TimeoutError: sub2 failed",
+    )
+    assert status_c == "PARTIAL_FAILURE"
+    rep_c = json.loads(j_c.report_path.read_text(encoding="utf-8"))
+    ev_c = _read_run_finished_event(j_c.journal_path)
+    assert ev_c["status"] == rep_c["run_finished"]["status"] == "PARTIAL_FAILURE"
+    assert ev_c["stop_receipt"] == clean_payload
+    assert rep_c["run_finished"]["stop_receipt"] == clean_payload
+    assert rep_c["stop_receipt"] == clean_payload
+
+    # (d) Browser execution failure followed by shutdown failure -> SHUTDOWN_FAILED everywhere
+    j_d = _new_journal(tmp_path, "case_d")
+    state_d = tmp_path / "state_d"
+    state_d.mkdir()
+    server_discovery_path(state_d).write_text("{}", encoding="utf-8")
+    j_d.record_scenario_started(
+        submission_id="sub1",
+        session_id="sess-a",
+        session_label="Session A",
+        expected_cache="MISS",
+    )
+    j_d.record_scenario_completed(
+        {"submission_id": "sub1", "assertions_passed": False, "error": "boom"}
+    )
+    holder_d: dict[str, Any] = {}
+    with pytest.raises(AssertionError, match="stop failed"):
+        stop_wpb1_server_and_capture_receipt(
+            run_cli_stop=lambda: (1, json.dumps(clean_payload), "stop timed out"),
+            wait_proc=lambda _timeout: 1,
+            state_dir=state_d,
+            journal=j_d,
+            stop_receipt_out=holder_d,
+            raise_on_failure=True,
+        )
+    status_d = finalize_wpb1_run_journal(
+        journal=j_d,
+        journal_path=j_d.journal_path,
+        all_submissions_passed=False,
+        stop_receipt=holder_d,
+        run_error="AssertionError: browser + stop failed",
+    )
+    assert status_d == "FAILED"
+    rep_d = json.loads(j_d.report_path.read_text(encoding="utf-8"))
+    ev_d = _read_run_finished_event(j_d.journal_path)
+    assert holder_d["status"] == "SHUTDOWN_FAILED"
+    assert holder_d["reported_status"] == "CLEAN_SHUTDOWN"
+    assert holder_d["rc_stop"] == 1
+    assert ev_d["stop_receipt"] == holder_d
+    assert rep_d["run_finished"]["stop_receipt"] == holder_d
+    assert rep_d["stop_receipt"] == holder_d
+    assert rep_d["stop_receipt"]["status"] != "CLEAN_SHUTDOWN"
+    # Direct normalize_shutdown_receipt edge check for wait timeout even when rc_stop==0
+    timeout_receipt = normalize_shutdown_receipt(
+        rc_stop=0,
+        out_stop=json.dumps(clean_payload),
+        err_stop="",
+        proc_wait_rc=None,
+        proc_wait_error="TimeoutExpired: waiting for child",
+    )
+    assert timeout_receipt["status"] == "SHUTDOWN_FAILED"
+
+    # (e) Normal 7-scenario local-first completion -> PASSED + consistent CLEAN_SHUTDOWN
+    j_e = _new_journal(tmp_path, "case_e")
+    state_e = tmp_path / "state_e"
+    state_e.mkdir()
+    for spec in WPB_LOCAL_FIRST_SUBMISSIONS:
+        j_e.record_scenario_started(
+            submission_id=spec.submission_id,
+            session_id="sess-a",
+            session_label=spec.session_label,
+            expected_cache=spec.expected_cache,
+        )
+        j_e.record_scenario_completed(
+            {"submission_id": spec.submission_id, "assertions_passed": True}
+        )
+    holder_e: dict[str, Any] = {}
+    stop_wpb1_server_and_capture_receipt(
+        run_cli_stop=lambda: (EXIT_OK, json.dumps(clean_payload), ""),
+        wait_proc=lambda _timeout: EXIT_OK,
+        state_dir=state_e,
+        journal=j_e,
+        stop_receipt_out=holder_e,
+        raise_on_failure=True,
+    )
+    status_e = finalize_wpb1_run_journal(
+        journal=j_e,
+        journal_path=j_e.journal_path,
+        all_submissions_passed=True,
+        stop_receipt=holder_e,
+        run_error=None,
+    )
+    assert status_e == "PASSED"
+    assert resolve_wpb1_run_status(j_e.journal_path, all_submissions_passed=True) == "PASSED"
+    rep_e = json.loads(j_e.report_path.read_text(encoding="utf-8"))
+    ev_e = _read_run_finished_event(j_e.journal_path)
+    assert ev_e["status"] == rep_e["run_finished"]["status"] == "PASSED"
+    assert ev_e["stop_receipt"] == rep_e["run_finished"]["stop_receipt"] == rep_e["stop_receipt"] == clean_payload
+
+
+def test_local_first_profile_manifest_and_no_unexpected_web_guards() -> None:
+    """Local-first profile preserves 8-scenario contract while binding 7 local scenarios fail-closed."""
+    assert len(WPB_REGISTERED_SUBMISSIONS) == 8
+    assert [s.submission_id for s in WPB_REGISTERED_SUBMISSIONS] == [
+        f"Sub-{i}" for i in range(1, 9)
+    ]
+    assert len(WPB_LOCAL_FIRST_SUBMISSIONS) == 7
+    assert [s.submission_id for s in WPB_LOCAL_FIRST_SUBMISSIONS] == [
+        "Sub-1",
+        "Sub-2",
+        "Sub-3",
+        "Sub-4",
+        "Sub-5",
+        "Sub-7",
+        "Sub-8",
+    ]
+    # Exact preservation of original Submission specs (no renumbering or edits)
+    original_by_id = {s.submission_id: s for s in WPB_REGISTERED_SUBMISSIONS}
+    for local_spec in WPB_LOCAL_FIRST_SUBMISSIONS:
+        assert local_spec == original_by_id[local_spec.submission_id]
+
+    manifest = build_frozen_manifest(qualified_commit=FAKE_COMMIT)
+    digest = manifest.digest()
+    live_auth = _valid_live_auth(
+        qualified_commit=FAKE_COMMIT,
+        expected_manifest_digest=digest,
+    )
+    verify_manifest_and_authorization(
+        manifest=manifest,
+        auth=live_auth,
+        mode="live",
+        expected_manifest_digest=digest,
+    )
+
+    bad_profile = dataclasses.replace(manifest, acceptance_profile="legacy-8")
+    with pytest.raises(OwnerAuthorizationError, match="acceptance_profile"):
+        verify_manifest_and_authorization(
+            manifest=bad_profile,
+            auth=live_auth,
+            mode="live",
+            expected_manifest_digest=bad_profile.digest(),
+        )
+
+    bad_deferred = dataclasses.replace(manifest, deferred_submissions={})
+    with pytest.raises(OwnerAuthorizationError, match="deferred_submissions"):
+        verify_manifest_and_authorization(
+            manifest=bad_deferred,
+            auth=live_auth,
+            mode="live",
+            expected_manifest_digest=bad_deferred.digest(),
+        )
+
+    # Unexpected Web invocation / routing / citation must be rejected in local-first acceptance
+    assert_no_unexpected_web_invocation(
+        {
+            "submission_id": "Sub-1",
+            "trace_id": "trace-ok",
+            "web_citations": [],
+            "canonical_web_citations": [],
+            "web_links": [],
+            "raw_sse_summary": {"progress": [{"stage": "ROUTING", "status": "ANSWER"}]},
+        },
+        observed_events=[{"invocation_id": "trace-ok", "stage": "DENSE", "status": "OK"}],
+    )
+    with pytest.raises(AssertionError, match="Unexpected Web invocation"):
+        assert_no_unexpected_web_invocation(
+            {
+                "submission_id": "Sub-1",
+                "trace_id": "trace-web-sse",
+                "web_citations": [],
+                "canonical_web_citations": [],
+                "web_links": [],
+                "raw_sse_summary": {"progress": [{"stage": "ROUTING", "status": "WEB"}]},
+            }
+        )
+    with pytest.raises(AssertionError, match="Unexpected Web invocation"):
+        assert_no_unexpected_web_invocation(
+            {
+                "submission_id": "Sub-8",
+                "trace_id": "trace-web-obs",
+                "web_citations": [],
+                "canonical_web_citations": [],
+                "web_links": [],
+                "raw_sse_summary": {"progress": []},
+            },
+            observed_events=[{"invocation_id": "trace-web-obs", "stage": "WEB", "status": "OK"}],
+        )
+    with pytest.raises(AssertionError):
+        assert_no_unexpected_web_invocation(
+            {
+                "submission_id": "Sub-2",
+                "trace_id": "trace-web-cite",
+                "web_citations": ["[W1] https://example.com"],
+                "canonical_web_citations": [],
+                "web_links": [],
+                "raw_sse_summary": {"progress": []},
+            }
+        )
+

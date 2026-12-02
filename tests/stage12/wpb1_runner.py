@@ -14,7 +14,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -31,6 +31,7 @@ from atlasrag.providers.reranker.bge import (
     BGE_RERANKER_REVISION,
 )
 from atlasrag.server.auth import (
+    control_token_path,
     is_runtime_lock_active,
     read_secure_local_file,
     server_discovery_path,
@@ -39,7 +40,9 @@ from stage12.wpb_harness import (
     DEFAULT_DEEPSEEK_PRICING,
     PLACEHOLDER_API_KEY,
     WPB_CORPUS_TOTAL_BYTES,
-    WPB_REGISTERED_SUBMISSIONS,
+    WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS,
+    WPB_LOCAL_FIRST_PROFILE_ID,
+    WPB_LOCAL_FIRST_SUBMISSIONS,
     WPB_SYNTHETIC_FIXTURES,
     BudgetGuardConfig,
     OwnerAuthorizationError,
@@ -51,6 +54,7 @@ from stage12.wpb_journal import (
     JournalPersistenceError,
     claim_durable_one_shot,
     default_live_claim_dir,
+    reconcile_journal,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -64,7 +68,7 @@ EXPECTED_CHUNK_COUNTS: dict[str, int] = {
 MOCK_SYNTHETIC_APPROVAL_REFERENCE = "MOCK_ONLY_SYNTHETIC_QUALIFICATION_REF"
 MOCK_SYNTHETIC_APPROVAL_PROVENANCE = "MOCK_ONLY_SYNTHETIC_PROVENANCE"
 MOCK_SYNTHETIC_QUALIFICATION_ID = "MOCK_ONLY_QUALIFICATION_ID"
-MANIFEST_VERSION = "stage12-wpb1-v2"
+MANIFEST_VERSION = "stage12-wpb1-local-first-7-v1"
 EXECUTABLE_FILES = (
     "src/atlasrag/providers/generation/deepseek.py",
     "tests/stage12/wpb_harness.py",
@@ -117,6 +121,10 @@ def validate_effective_runtime_config(
         raise OwnerAuthorizationError(
             f"Effective embedding_dimension must be 1024, got {runtime_config.part_i.embedding_dimension}."
         )
+    if runtime_config.part_i.representation_version != "representation-v2":
+        raise OwnerAuthorizationError(
+            f"Effective representation_version must be 'representation-v2', got {runtime_config.part_i.representation_version!r}."
+        )
     if not allow_mock_key:
         secret_key = runtime_config.models.deepseek_api_key.get_secret_value().strip()
         if not secret_key or secret_key == PLACEHOLDER_API_KEY:
@@ -143,6 +151,7 @@ def validate_effective_runtime_config(
         "summary_provider_disabled": True,
         "model_device": runtime_config.models.model_device,
         "embedding_dimension": runtime_config.part_i.embedding_dimension,
+        "representation_version": runtime_config.part_i.representation_version,
         "query_cache_enabled": runtime_config.cache.query_cache_enabled,
         "parent_cache_enabled": runtime_config.cache.parent_cache_enabled,
         "generation_prompt_version": runtime_config.answer.generation_prompt_version,
@@ -155,6 +164,7 @@ def compute_runtime_fingerprint(
     model_device: str,
     web_evidence_strategy: str,
     embedding_dimension: int = 1024,
+    representation_version: str = "representation-v2",
     query_cache_enabled: bool = True,
     parent_cache_enabled: bool = True,
     generation_prompt_version: str = "generation-v1",
@@ -175,6 +185,7 @@ def compute_runtime_fingerprint(
         "web_evidence_strategy": web_evidence_strategy,
         "summary_provider_disabled": True,
         "embedding_dimension": embedding_dimension,
+        "representation_version": representation_version,
         "query_cache_enabled": query_cache_enabled,
         "parent_cache_enabled": parent_cache_enabled,
         "generation_prompt_version": generation_prompt_version,
@@ -194,6 +205,8 @@ class ExecutionManifest:
     executable_hashes: dict[str, str]
     fixture_hashes: dict[str, dict[str, Any]]
     corpus_total_bytes: int
+    acceptance_profile: str
+    deferred_submissions: dict[str, str]
     registered_submissions: tuple[dict[str, Any], ...]
     model_config_spec: dict[str, Any]
     runtime_config_fingerprint: str
@@ -243,6 +256,7 @@ def build_frozen_manifest(
             "summary_provider_disabled": True,
             "model_device": model_device,
             "embedding_dimension": 1024,
+            "representation_version": "representation-v2",
             "query_cache_enabled": True,
             "parent_cache_enabled": True,
             "generation_prompt_version": "generation-v1",
@@ -263,6 +277,8 @@ def build_frozen_manifest(
             for spec in WPB_SYNTHETIC_FIXTURES
         },
         corpus_total_bytes=WPB_CORPUS_TOTAL_BYTES,
+        acceptance_profile=WPB_LOCAL_FIRST_PROFILE_ID,
+        deferred_submissions=dict(WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS),
         registered_submissions=tuple(
             {
                 "submission_id": sub.submission_id,
@@ -274,13 +290,14 @@ def build_frozen_manifest(
                 "nominal_deepseek_calls": sub.nominal_deepseek_calls,
                 "is_cancel_case": sub.is_cancel_case,
             }
-            for sub in WPB_REGISTERED_SUBMISSIONS
+            for sub in WPB_LOCAL_FIRST_SUBMISSIONS
         ),
         model_config_spec=model_spec,
         runtime_config_fingerprint=compute_runtime_fingerprint(
             model_device=str(model_spec["model_device"]),
             web_evidence_strategy=str(model_spec["web_evidence_strategy"]),
             embedding_dimension=int(model_spec["embedding_dimension"]),
+            representation_version=str(model_spec["representation_version"]),
             query_cache_enabled=bool(model_spec["query_cache_enabled"]),
             parent_cache_enabled=bool(model_spec["parent_cache_enabled"]),
             generation_prompt_version=str(model_spec["generation_prompt_version"]),
@@ -296,7 +313,7 @@ def build_frozen_manifest(
             "peak_output_per_1m": str(pricing.peak_output_per_1m),
         },
         budget_config={
-            "max_registered_submissions": 8,
+            "max_registered_submissions": 7,
             "max_admitted_attempts": guard_cfg.max_admitted_attempts,
             "max_total_tokens": guard_cfg.max_total_tokens,
             "max_estimated_cost_usd": str(guard_cfg.max_estimated_cost_usd),
@@ -393,6 +410,15 @@ def verify_manifest_and_authorization(
             "Manifest fixture specification differs from approved WP-B corpus."
         )
 
+    if manifest.acceptance_profile != WPB_LOCAL_FIRST_PROFILE_ID:
+        raise OwnerAuthorizationError(
+            "Manifest acceptance_profile differs from amended local-first-7 profile."
+        )
+    if manifest.deferred_submissions != WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS:
+        raise OwnerAuthorizationError(
+            "Manifest deferred_submissions differs from amended local-first-7 deferral record."
+        )
+
     expected_subs = tuple(
         {
             "submission_id": sub.submission_id,
@@ -404,14 +430,14 @@ def verify_manifest_and_authorization(
             "nominal_deepseek_calls": sub.nominal_deepseek_calls,
             "is_cancel_case": sub.is_cancel_case,
         }
-        for sub in WPB_REGISTERED_SUBMISSIONS
+        for sub in WPB_LOCAL_FIRST_SUBMISSIONS
     )
     if (
         manifest.registered_submissions != expected_subs
-        or len(manifest.registered_submissions) != 8
+        or len(manifest.registered_submissions) != 7
     ):
         raise OwnerAuthorizationError(
-            "Manifest registered_submissions differs from frozen 8-submission plan."
+            "Manifest registered_submissions differs from frozen 7-submission local-first plan."
         )
 
     models = manifest.model_config_spec
@@ -427,6 +453,7 @@ def verify_manifest_and_authorization(
         or models.get("embedding_model_revision") != QWEN_REVISION
         or models.get("reranker_model_id") != BGE_RERANKER_MODEL_ID
         or models.get("reranker_model_revision") != BGE_RERANKER_REVISION
+        or models.get("representation_version") != "representation-v2"
     ):
         raise OwnerAuthorizationError(
             "Manifest model specification differs from approved WP-B1 settings."
@@ -447,6 +474,9 @@ def verify_manifest_and_authorization(
         model_device=str(models.get("model_device", "cuda")),
         web_evidence_strategy="sanitized-content",
         embedding_dimension=int(models.get("embedding_dimension", 1024)),
+        representation_version=str(
+            models.get("representation_version", "representation-v2")
+        ),
         query_cache_enabled=bool(models.get("query_cache_enabled", True)),
         parent_cache_enabled=bool(models.get("parent_cache_enabled", True)),
         generation_prompt_version=str(
@@ -459,7 +489,7 @@ def verify_manifest_and_authorization(
 
     budget = manifest.budget_config
     if (
-        budget.get("max_registered_submissions") != 8
+        budget.get("max_registered_submissions") != 7
         or int(budget.get("max_admitted_attempts", 999)) > 24
         or int(budget.get("max_total_tokens", 999_999)) > 40_000
         or Decimal(str(budget.get("max_estimated_cost_usd", "999"))) > Decimal("0.10")
@@ -756,6 +786,30 @@ def build_live_startup_diagnostics(
     }
 
 
+def serialize_production_observation(obs: Any) -> dict[str, Any]:
+    """Serialize one ProductionObservation preserving candidates, selections, and latency."""
+    return {
+        "invocation_id": obs.invocation_id,
+        "stage": obs.stage.value,
+        "status": obs.status,
+        "degraded": bool(obs.degraded),
+        "attempt_index": int(obs.attempt_index),
+        "latency_ms": (
+            round(float(obs.latency_ms), 3) if obs.latency_ms is not None else None
+        ),
+        "selected_identities": list(obs.selected_identities),
+        "candidates": [
+            {
+                "identity": cand.identity,
+                "rank": int(cand.rank),
+                "score": float(cand.score) if cand.score is not None else None,
+                "document_id": cand.document_id,
+            }
+            for cand in obs.candidates
+        ],
+    }
+
+
 def _render_server_child_script(
     *,
     mode: RunnerMode,
@@ -820,6 +874,7 @@ from stage12.wpb_harness import (
 from stage12.wpb_journal import DurableAcceptanceJournal
 from stage12.wpb1_runner import (
     build_live_startup_diagnostics,
+    serialize_production_observation,
     start_guard_ipc_server,
     validate_effective_runtime_config,
 )
@@ -860,6 +915,7 @@ if mode == "live":
         milvus_host={milvus_host!r},
         milvus_port={milvus_port!r},
         model_device={model_device!r},
+        part_i_overrides={{"representation_version": "representation-v2"}},
         maintenance_overrides={{"max_document_concurrency": 1}},
     )
     cfg = base_cfg.model_copy(
@@ -907,6 +963,9 @@ else:
             ),
             "answer": cfg.answer.model_copy(
                 update={{"web_evidence_strategy": "sanitized-content"}}
+            ),
+            "part_i": cfg.part_i.model_copy(
+                update={{"representation_version": "representation-v2"}}
             ),
         }}
     )
@@ -1031,13 +1090,7 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
 
     class _TeeObserver:
         def observe(self, obs):
-            observed_events.append({{
-                "invocation_id": obs.invocation_id,
-                "stage": obs.stage.value,
-                "status": obs.status,
-                "degraded": obs.degraded,
-                "attempt_index": obs.attempt_index,
-            }})
+            observed_events.append(serialize_production_observation(obs))
             bus.observe(obs)
 
     tee_observer = _TeeObserver()
@@ -1561,6 +1614,37 @@ def _verify_canonical_web_citations(
     return [c for c in cites if isinstance(c, dict) and c.get("source_kind") == "WEB"]
 
 
+def assert_no_unexpected_web_invocation(
+    scenario_record: Mapping[str, Any],
+    *,
+    observed_events: Sequence[Mapping[str, Any]] = (),
+) -> None:
+    """Fail closed if a local-first scenario triggered Web fallback or emitted Web citations."""
+    rendered_web_citations = [
+        item
+        for item in (scenario_record.get("web_citations") or ())
+        if item != "No Web citations in this response."
+    ]
+    assert not rendered_web_citations, scenario_record
+    assert not scenario_record.get("canonical_web_citations"), scenario_record
+    assert not scenario_record.get("web_links"), scenario_record
+    sse_summary = scenario_record.get("raw_sse_summary") or {}
+    sse_prog = sse_summary.get("progress") or []
+    trace_id = scenario_record.get("trace_id")
+    matching_obs = [
+        ev
+        for ev in observed_events
+        if trace_id and ev.get("invocation_id") == trace_id
+    ]
+    for ev in [*sse_prog, *matching_obs]:
+        stage = str(ev.get("stage", ""))
+        status = str(ev.get("status", ""))
+        if stage == "WEB" or (stage == "ROUTING" and status == "WEB"):
+            raise AssertionError(
+                f"Unexpected Web invocation during local-first scenario {scenario_record.get('submission_id')}: {ev}"
+            )
+
+
 def execute_registered_submissions_in_chromium(
     *,
     base_url: str,
@@ -1570,7 +1654,7 @@ def execute_registered_submissions_in_chromium(
     cache_absence_check: Callable[[str, Any], dict[str, Any]] | None = None,
     fail_after_submission_id: str | None = None,
 ) -> dict[str, Any]:
-    """Execute the exact 8 registered browser submissions (Sub-1..Sub-8) in Chromium."""
+    """Execute the amended 7 local-first browser submissions (Sub-1..Sub-5, Sub-7, Sub-8) in Chromium."""
     sync_playwright = importlib.import_module("playwright.sync_api").sync_playwright
     pw_version = importlib.import_module("importlib.metadata").version("playwright")
 
@@ -1779,8 +1863,12 @@ def execute_registered_submissions_in_chromium(
                 page_a.locator("#session-id-display").text_content() or ""
             ).strip()
 
+            local_specs_by_id = {
+                spec.submission_id: spec for spec in WPB_LOCAL_FIRST_SUBMISSIONS
+            }
+
             # Sub-1: Filtered Local RAG (MISS)
-            sub1_spec = WPB_REGISTERED_SUBMISSIONS[0]
+            sub1_spec = local_specs_by_id["Sub-1"]
             r1, trace_1 = _run_normal_submission(
                 page_a,
                 sub1_spec,
@@ -1817,6 +1905,9 @@ def execute_registered_submissions_in_chromium(
                     e.get("request_purpose") in {"QUERY_REWRITE", "ANSWER_GENERATION"}
                     for e in r1["new_ledger_entries"]
                 ), r1
+                assert_no_unexpected_web_invocation(
+                    r1, observed_events=ipc.call("status").get("observed_events", [])
+                )
                 r1["assertions_passed"] = True
             except Exception as exc:
                 _persist_scenario_outcome(r1, err_msg=f"{type(exc).__name__}: {exc}")
@@ -1826,7 +1917,7 @@ def execute_registered_submissions_in_chromium(
                 raise RuntimeError("Injected fault after Sub-1 settlement")
 
             # Sub-2: Cross-Document RAG (MISS, .md + .txt with no fabricated source anchor on .txt)
-            sub2_spec = WPB_REGISTERED_SUBMISSIONS[1]
+            sub2_spec = local_specs_by_id["Sub-2"]
             r2, trace_2 = _run_normal_submission(
                 page_a,
                 sub2_spec,
@@ -1861,6 +1952,9 @@ def execute_registered_submissions_in_chromium(
                             "Page " not in item_text and "Heading:" not in item_text
                         ), item_text
                 assert r2["attempt_delta"] >= 1, r2
+                assert_no_unexpected_web_invocation(
+                    r2, observed_events=ipc.call("status").get("observed_events", [])
+                )
                 r2["assertions_passed"] = True
             except Exception as exc:
                 _persist_scenario_outcome(r2, err_msg=f"{type(exc).__name__}: {exc}")
@@ -1870,7 +1964,7 @@ def execute_registered_submissions_in_chromium(
                 raise RuntimeError("Injected fault after Sub-2 settlement")
 
             # Sub-3: Same-Session Cache HIT (Session A)
-            sub3_spec = WPB_REGISTERED_SUBMISSIONS[2]
+            sub3_spec = local_specs_by_id["Sub-3"]
             r3, _trace_3 = _run_normal_submission(
                 page_a,
                 sub3_spec,
@@ -1920,6 +2014,9 @@ def execute_registered_submissions_in_chromium(
                         "ANSWER",
                     )
                 ), r3["progress_stages"]
+                assert_no_unexpected_web_invocation(
+                    r3, observed_events=ipc.call("status").get("observed_events", [])
+                )
                 r3["assertions_passed"] = True
             except Exception as exc:
                 _persist_scenario_outcome(r3, err_msg=f"{type(exc).__name__}: {exc}")
@@ -1940,7 +2037,7 @@ def execute_registered_submissions_in_chromium(
             assert session_b != session_a, (session_a, session_b)
 
             # Sub-4: Independent Session B MISS
-            sub4_spec = WPB_REGISTERED_SUBMISSIONS[3]
+            sub4_spec = local_specs_by_id["Sub-4"]
             r4, trace_4 = _run_normal_submission(
                 page_b,
                 sub4_spec,
@@ -1965,6 +2062,9 @@ def execute_registered_submissions_in_chromium(
                     and c.get("source_anchor")
                     for c in r4["canonical_local_citations"]
                 ), r4["canonical_local_citations"]
+                assert_no_unexpected_web_invocation(
+                    r4, observed_events=ipc.call("status").get("observed_events", [])
+                )
                 r4["assertions_passed"] = True
             except Exception as exc:
                 _persist_scenario_outcome(r4, err_msg=f"{type(exc).__name__}: {exc}")
@@ -1972,7 +2072,7 @@ def execute_registered_submissions_in_chromium(
             _persist_scenario_outcome(r4)
 
             # Sub-5: Second Session B HIT
-            sub5_spec = WPB_REGISTERED_SUBMISSIONS[4]
+            sub5_spec = local_specs_by_id["Sub-5"]
             r5, trace_5 = _run_normal_submission(
                 page_b,
                 sub5_spec,
@@ -2010,62 +2110,19 @@ def execute_registered_submissions_in_chromium(
                     }
                     for ev in r5["raw_sse_summary"]["progress"]
                 ), r5["raw_sse_summary"]["progress"]
+                assert_no_unexpected_web_invocation(
+                    r5, observed_events=ipc.call("status").get("observed_events", [])
+                )
                 r5["assertions_passed"] = True
             except Exception as exc:
                 _persist_scenario_outcome(r5, err_msg=f"{type(exc).__name__}: {exc}")
                 raise
             _persist_scenario_outcome(r5)
 
-            # Sub-6: Real Web Fallback (RFC 6585 -> 429 + Web citation, uncached)
-            sub6_spec = WPB_REGISTERED_SUBMISSIONS[5]
-            r6, trace_6 = _run_normal_submission(
-                page_b,
-                sub6_spec,
-                session_id=session_b,
-                shot_name="06_sub6_web_fallback",
-                prev_trace_id=trace_5,
-            )
-            submissions_evidence.append(r6)
-            try:
-                assert not r6["usage_unknown"] and not r6["guard_halted"], r6
-                assert r6["cache_status"] == "BYPASSED", r6
-                assert r6["raw_sse_summary"]["final"]["cache_status"] == "BYPASSED", r6
-                sse_prog_6 = r6["raw_sse_summary"]["progress"]
-                ipc_obs_6 = [
-                    ev
-                    for ev in ipc.call("status").get("observed_events", [])
-                    if ev.get("invocation_id") == trace_6
-                ]
-                has_routing_web = any(
-                    ev.get("stage") == "ROUTING" and ev.get("status") == "WEB"
-                    for ev in [*sse_prog_6, *ipc_obs_6]
-                )
-                assert has_routing_web, (sse_prog_6, ipc_obs_6)
-                assert "429" in r6["answer_text"], r6
-                assert (
-                    len(r6["web_links"]) >= 1
-                    and len(r6["canonical_web_citations"]) >= 1
-                ), r6
-                for link in r6["web_links"]:
-                    href = str(link.get("href") or "")
-                    assert href.startswith(("https://", "http://")), link
-                    assert link.get("rel") == "noopener noreferrer", link
-                assert r6["attempt_delta"] >= 1, r6
-                assert all(
-                    e.get("request_purpose") in {"QUERY_REWRITE", "ANSWER_GENERATION"}
-                    for e in r6["new_ledger_entries"]
-                ), r6
-                web_cache_probe = _check_cache_absent_or_present(session_b, sub6_spec)
-                r6["cache_exclusion_probe"] = web_cache_probe
-                assert web_cache_probe.get("present") is False, web_cache_probe
-                r6["assertions_passed"] = True
-            except Exception as exc:
-                _persist_scenario_outcome(r6, err_msg=f"{type(exc).__name__}: {exc}")
-                raise
-            _persist_scenario_outcome(r6)
+            # Sub-6 is deferred under the Local-First Web Demo acceptance profile.
 
             # Sub-7: Real Browser Cancellation with PreSendCancellationBarrier (0 DeepSeek calls)
-            sub7_spec = WPB_REGISTERED_SUBMISSIONS[6]
+            sub7_spec = local_specs_by_id["Sub-7"]
             if journal is not None:
                 journal.record_scenario_started(
                     submission_id=sub7_spec.submission_id,
@@ -2087,7 +2144,7 @@ def execute_registered_submissions_in_chromium(
                 page_b.click("#submit-btn")
                 page_b.wait_for_function(
                     f"() => {{ const t = (document.getElementById('trace-id-display').textContent || '').trim(); "
-                    f"return Boolean(t) && t !== '—' && t !== {trace_6!r} "
+                    f"return Boolean(t) && t !== '—' && t !== {trace_5!r} "
                     "&& document.getElementById('query-state-badge').textContent === 'Query in progress'; }",
                     timeout=30_000,
                 )
@@ -2196,6 +2253,9 @@ def execute_registered_submissions_in_chromium(
                 assert not r7["guard_halted"] and not r7["usage_unknown"], r7
                 assert after_7["barrier_entered_count"] == 1, after_7
                 assert after_7["barrier_cancelled_count"] == 1, after_7
+                assert_no_unexpected_web_invocation(
+                    r7, observed_events=after_7.get("observed_events", [])
+                )
                 r7["assertions_passed"] = True
             except Exception as exc:
                 _persist_scenario_outcome(r7, err_msg=f"{type(exc).__name__}: {exc}")
@@ -2203,7 +2263,7 @@ def execute_registered_submissions_in_chromium(
             _persist_scenario_outcome(r7)
 
             # Sub-8: Post-Cancel Recovery (MISS)
-            sub8_spec = WPB_REGISTERED_SUBMISSIONS[7]
+            sub8_spec = local_specs_by_id["Sub-8"]
             r8, _trace_8 = _run_normal_submission(
                 page_b,
                 sub8_spec,
@@ -2227,6 +2287,9 @@ def execute_registered_submissions_in_chromium(
                     for c in r8["canonical_local_citations"]
                 ), r8["canonical_local_citations"]
                 assert r8["attempt_delta"] >= 1, r8
+                assert_no_unexpected_web_invocation(
+                    r8, observed_events=ipc.call("status").get("observed_events", [])
+                )
                 r8["assertions_passed"] = True
             except Exception as exc:
                 _persist_scenario_outcome(r8, err_msg=f"{type(exc).__name__}: {exc}")
@@ -2238,6 +2301,8 @@ def execute_registered_submissions_in_chromium(
 
             final_ipc = ipc.call("status")
             return {
+                "acceptance_profile": WPB_LOCAL_FIRST_PROFILE_ID,
+                "deferred_submissions": dict(WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS),
                 "playwright_version": pw_version,
                 "chromium_version": browser_version,
                 "session_a": session_a,
@@ -2251,3 +2316,155 @@ def execute_registered_submissions_in_chromium(
         finally:
             context.close()
             browser.close()
+
+
+def resolve_wpb1_run_status(
+    journal_path: Path,
+    *,
+    all_submissions_passed: bool,
+) -> Literal["PASSED", "FAILED", "PARTIAL_FAILURE"]:
+    """Classify final WP-B1 run status from durable completed scenarios."""
+    if all_submissions_passed:
+        return "PASSED"
+    if not journal_path.exists():
+        return "FAILED"
+    reconciled = reconcile_journal(journal_path)
+    passed_count = sum(
+        1
+        for scenario in reconciled.get("scenarios", [])
+        if bool(scenario.get("assertions_passed"))
+    )
+    return "PARTIAL_FAILURE" if passed_count >= 1 else "FAILED"
+
+
+def normalize_shutdown_receipt(
+    *,
+    rc_stop: int,
+    out_stop: str,
+    err_stop: str,
+    proc_wait_rc: int | None = None,
+    proc_wait_error: str | None = None,
+    leftover_files: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Build a fail-closed shutdown receipt; never report CLEAN_SHUTDOWN on failure."""
+    parsed: dict[str, Any] = {}
+    stripped = out_stop.strip()
+    if stripped:
+        try:
+            loaded = json.loads(stripped)
+            if isinstance(loaded, dict):
+                parsed = dict(loaded)
+            else:
+                parsed = {"raw_stdout": out_stop}
+        except json.JSONDecodeError:
+            parsed = {"raw_stdout": out_stop}
+
+    is_clean = (
+        rc_stop == 0
+        and parsed.get("status") == "CLEAN_SHUTDOWN"
+        and proc_wait_error is None
+        and proc_wait_rc == 0
+        and not leftover_files
+    )
+    if is_clean:
+        return parsed
+
+    failed_receipt = dict(parsed)
+    reported_status = failed_receipt.get("status")
+    if reported_status and reported_status != "SHUTDOWN_FAILED":
+        failed_receipt["reported_status"] = reported_status
+    failed_receipt["status"] = "SHUTDOWN_FAILED"
+    failed_receipt["rc_stop"] = rc_stop
+    if proc_wait_rc is not None:
+        failed_receipt["proc_wait_rc"] = proc_wait_rc
+    if proc_wait_error:
+        failed_receipt["wait_error"] = proc_wait_error
+    if err_stop.strip():
+        failed_receipt["stderr"] = err_stop.strip()
+    if leftover_files:
+        failed_receipt["leftover_files"] = list(leftover_files)
+    return failed_receipt
+
+
+def stop_wpb1_server_and_capture_receipt(
+    *,
+    run_cli_stop: Callable[[], tuple[int, str, str]],
+    wait_proc: Callable[[float], int],
+    state_dir: Path,
+    journal: DurableAcceptanceJournal,
+    stop_receipt_out: dict[str, Any],
+    wait_timeout: float = 10.0,
+    raise_on_failure: bool = True,
+) -> dict[str, Any]:
+    """Stop the WP-B1 server, normalize receipt fail-closed, and store it on report."""
+    rc_stop, out_stop, err_stop = run_cli_stop()
+    proc_wait_rc: int | None = None
+    proc_wait_error: str | None = None
+    try:
+        proc_wait_rc = wait_proc(wait_timeout)
+    except Exception as exc:
+        proc_wait_error = f"{type(exc).__name__}: {exc}"
+
+    leftovers: list[str] = []
+    if server_discovery_path(state_dir).exists():
+        leftovers.append(str(server_discovery_path(state_dir)))
+    if control_token_path(state_dir).exists():
+        leftovers.append(str(control_token_path(state_dir)))
+
+    receipt = normalize_shutdown_receipt(
+        rc_stop=rc_stop,
+        out_stop=out_stop,
+        err_stop=err_stop,
+        proc_wait_rc=proc_wait_rc,
+        proc_wait_error=proc_wait_error,
+        leftover_files=tuple(leftovers),
+    )
+    stop_receipt_out.clear()
+    stop_receipt_out.update(receipt)
+    journal.set_report_context(stop_receipt=dict(receipt))
+    journal.write_report()
+
+    if raise_on_failure:
+        assert rc_stop == 0, f"stop failed: {out_stop}\n{err_stop}"
+        assert receipt.get("status") == "CLEAN_SHUTDOWN", receipt
+        assert proc_wait_error is None and proc_wait_rc == 0, (
+            proc_wait_rc,
+            proc_wait_error,
+        )
+        assert not leftovers, leftovers
+    return receipt
+
+
+def finalize_wpb1_run_journal(
+    *,
+    journal: DurableAcceptanceJournal,
+    journal_path: Path,
+    all_submissions_passed: bool,
+    stop_receipt: Mapping[str, Any] | None,
+    run_error: str | None,
+    diag_file: Path | None = None,
+    report_updates: Mapping[str, Any] | None = None,
+) -> Literal["PASSED", "FAILED", "PARTIAL_FAILURE"]:
+    """Finalize report context and RUN_FINISHED consistently across pass/fail paths."""
+    run_status = resolve_wpb1_run_status(
+        journal_path,
+        all_submissions_passed=all_submissions_passed,
+    )
+    normalized_receipt = dict(stop_receipt) if stop_receipt else None
+    updates: dict[str, Any] = dict(report_updates or {})
+    if diag_file is not None and diag_file.exists():
+        try:
+            updates["server_diagnostics"] = json.loads(
+                diag_file.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError):
+            pass
+    updates["stop_receipt"] = normalized_receipt
+    journal.set_report_context(**updates)
+    journal.record_run_finished(
+        status=run_status,
+        error=run_error,
+        stop_receipt=normalized_receipt,
+    )
+    return run_status
+

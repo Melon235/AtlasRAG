@@ -24,13 +24,17 @@ from stage12.wpb1_runner import (
     build_frozen_manifest,
     claim_one_shot_execution,
     execute_registered_submissions_in_chromium,
+    finalize_wpb1_run_journal,
     parse_live_execution_env,
     spawn_wpb1_server,
+    stop_wpb1_server_and_capture_receipt,
     verify_manifest_and_authorization,
 )
 from stage12.wpb_harness import (
     WPB_CORPUS_TOTAL_BYTES,
-    WPB_REGISTERED_SUBMISSIONS,
+    WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS,
+    WPB_LOCAL_FIRST_PROFILE_ID,
+    WPB_LOCAL_FIRST_SUBMISSIONS,
     materialize_synthetic_corpus,
 )
 from stage12.wpb_journal import (
@@ -49,7 +53,6 @@ from atlasrag.repositories.postgres.pool import PostgresPool
 from atlasrag.repositories.postgres.records import IngestionStatus
 from atlasrag.repositories.postgres.uow import PostgresUnitOfWork
 from atlasrag.server.auth import (
-    control_token_path,
     read_secure_local_file,
     server_discovery_path,
 )
@@ -259,10 +262,10 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
 
     browser_results: dict[str, Any] = {}
     status_body: dict[str, Any] = {}
-    stop_receipt: dict[str, Any] = {}
+    stop_receipt_holder: dict[str, Any] = {}
     doc_summary: list[dict[str, Any]] = []
     run_error: str | None = None
-    run_status: str = "FAILED"
+    all_submissions_passed = False
 
     try:
         async with stage10_isolation_guard(
@@ -419,6 +422,10 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
                     pw_ver = _meta.version("playwright")
                     journal.record_precheck(
                         {
+                            "acceptance_profile": WPB_LOCAL_FIRST_PROFILE_ID,
+                            "deferred_submissions": dict(
+                                WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS
+                            ),
                             "corpus_digests": digests,
                             "corpus_total_bytes": WPB_CORPUS_TOTAL_BYTES,
                             "ingested_documents": doc_summary,
@@ -435,7 +442,6 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
                     res: dict[str, Any] = {}
                     post_v: dict[str, int] | None = None
                     post_r: dict[str, int] = {}
-                    receipt: dict[str, Any] = {}
                     try:
                         res = execute_registered_submissions_in_chromium(
                             base_url=base_url,
@@ -453,45 +459,70 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
                             post_query_vram=post_v,
                             post_query_ram=post_r,
                         )
-                        rc_stop, out_stop, err_stop = _run_cli_with_lock(
-                            lock_file,
-                            [
-                                "stop",
-                                "--timeout",
-                                "20.0",
-                                "--state-dir",
-                                str(state_dir),
-                                "--json",
-                            ],
+                        stop_wpb1_server_and_capture_receipt(
+                            run_cli_stop=lambda: _run_cli_with_lock(
+                                lock_file,
+                                [
+                                    "stop",
+                                    "--timeout",
+                                    "20.0",
+                                    "--state-dir",
+                                    str(state_dir),
+                                    "--json",
+                                ],
+                            ),
+                            wait_proc=lambda t: proc.wait(timeout=t),
+                            state_dir=state_dir,
+                            journal=journal,
+                            stop_receipt_out=stop_receipt_holder,
+                            wait_timeout=10.0,
+                            raise_on_failure=True,
                         )
-                        if out_stop.strip():
-                            try:
-                                receipt = json.loads(out_stop)
-                            except json.JSONDecodeError:
-                                receipt = {"raw_stdout": out_stop}
-                        journal.set_report_context(stop_receipt=receipt)
-                        assert rc_stop == EXIT_OK, (
-                            f"stop failed: {out_stop}\n{err_stop}"
+
+                    return res, pre_v, pre_r, post_v, post_r, dict(stop_receipt_holder)
+
+                try:
+                    (
+                        browser_results,
+                        pre_query_vram,
+                        pre_query_ram,
+                        post_query_vram,
+                        post_query_ram,
+                        _stop_receipt,
+                    ) = await anyio.to_thread.run_sync(_run_live_chromium_and_stop)
+                finally:
+                    if not stop_receipt_holder and proc.poll() is None:
+                        await anyio.to_thread.run_sync(
+                            lambda: stop_wpb1_server_and_capture_receipt(
+                                run_cli_stop=lambda: _run_cli_with_lock(
+                                    lock_file,
+                                    [
+                                        "stop",
+                                        "--timeout",
+                                        "20.0",
+                                        "--state-dir",
+                                        str(state_dir),
+                                        "--json",
+                                    ],
+                                ),
+                                wait_proc=lambda t: proc.wait(timeout=t),
+                                state_dir=state_dir,
+                                journal=journal,
+                                stop_receipt_out=stop_receipt_holder,
+                                wait_timeout=10.0,
+                                raise_on_failure=False,
+                            )
                         )
-                        assert receipt.get("status") == "CLEAN_SHUTDOWN", receipt
-                        assert proc.wait(timeout=10.0) == EXIT_OK
-                        assert not server_discovery_path(state_dir).exists()
-                        assert not control_token_path(state_dir).exists()
-
-                    return res, pre_v, pre_r, post_v, post_r, receipt
-
-                (
-                    browser_results,
-                    pre_query_vram,
-                    pre_query_ram,
-                    post_query_vram,
-                    post_query_ram,
-                    stop_receipt,
-                ) = await anyio.to_thread.run_sync(_run_live_chromium_and_stop)
 
         diag = json.loads(diag_file.read_text(encoding="utf-8"))
         guard_final = diag["guard"]
-        assert len(browser_results["submissions"]) == 8
+        expected_ids = tuple(
+            sub.submission_id for sub in WPB_LOCAL_FIRST_SUBMISSIONS
+        )
+        assert len(browser_results["submissions"]) == len(expected_ids) == 7
+        assert [
+            sub["submission_id"] for sub in browser_results["submissions"]
+        ] == list(expected_ids)
         assert all(sub["assertions_passed"] for sub in browser_results["submissions"])
         assert int(guard_final["admitted_attempts"]) <= 24
         assert guard_final["usage_unknown"] is False
@@ -500,11 +531,9 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
         verify_final_journal_for_pass(
             journal.journal_path,
             guard_snapshot=guard_final,
-            expected_submission_ids=tuple(
-                sub.submission_id for sub in WPB_REGISTERED_SUBMISSIONS
-            ),
+            expected_submission_ids=expected_ids,
         )
-        run_status = "PASSED"
+        all_submissions_passed = True
         journal.set_report_context(
             status_response=status_body,
             ingested_documents=doc_summary,
@@ -517,20 +546,18 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
         )
     except Exception as exc:
         run_error = f"{type(exc).__name__}: {exc}"
-        run_status = "PARTIAL_FAILURE" if browser_results else "FAILED"
         raise
     finally:
-        if diag_file.exists():
-            try:
-                journal.set_report_context(
-                    server_diagnostics=json.loads(diag_file.read_text(encoding="utf-8"))
-                )
-            except (OSError, json.JSONDecodeError):
-                pass
-        journal.record_run_finished(
-            status="PASSED"
-            if run_status == "PASSED"
-            else ("PARTIAL_FAILURE" if run_status == "PARTIAL_FAILURE" else "FAILED"),
-            error=run_error,
-            stop_receipt=stop_receipt or None,
+        finalize_wpb1_run_journal(
+            journal=journal,
+            journal_path=journal.journal_path,
+            all_submissions_passed=all_submissions_passed,
+            stop_receipt=stop_receipt_holder or None,
+            run_error=run_error,
+            diag_file=diag_file,
+            report_updates={
+                **({"status_response": status_body} if status_body else {}),
+                **({"ingested_documents": doc_summary} if doc_summary else {}),
+                **({"browser_results": browser_results} if browser_results else {}),
+            },
         )

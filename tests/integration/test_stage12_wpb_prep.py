@@ -163,6 +163,7 @@ base_cfg = build_stage10_runtime_config(
     milvus_host={milvus_host!r},
     milvus_port={milvus_port!r},
     model_device="cuda",
+    part_i_overrides={{"representation_version": "representation-v2"}},
 )
 cfg = base_cfg.model_copy(
     update={{

@@ -6,7 +6,9 @@ import pytest
 from pydantic import ValidationError
 
 from atlasrag.domain.indexing.failures import RepresentationInputLimitError
-from atlasrag.domain.indexing.models import RepresentationProfileV1
+from atlasrag.domain.indexing.models import (
+    RepresentationProfileV1,
+)
 from atlasrag.domain.ingestion.chunks import (
     ChunkRecord,
     ChunkType,
@@ -15,7 +17,10 @@ from atlasrag.domain.ingestion.chunks import (
     render_table_slice,
 )
 from atlasrag.providers.index.models import MilvusChunkRecord
-from atlasrag.services.indexing.representation import RepresentationBuilder
+from atlasrag.services.indexing.representation import (
+    RepresentationBuilder,
+    representation_profile_for_version,
+)
 from stage4.indexing_fixtures import (
     canonical_whitespace_chunks,
     retrieval_record,
@@ -172,3 +177,38 @@ def test_version_drift_and_forged_profile_fail_before_build() -> None:
             RepresentationProfileV1().model_copy(update={"strategy_name": "prefix"}),
             representation_version="representation-v1",
         )
+    with pytest.raises(ValueError, match="unsupported representation_version"):
+        representation_profile_for_version("representation-v3")
+
+
+def test_v2_table_representation_enriches_section_path_and_preserves_canonical() -> None:
+    """Option B v2 representation contextualizes TABLE text with section_path without mutating chunks."""
+    table = table_chunk(TableSliceMode.FULL)
+    assert table.table_slice is not None
+    snapshot = table.model_dump_json()
+    b2 = RepresentationBuilder(
+        representation_profile_for_version("representation-v2"),
+        representation_version="representation-v2",
+    )
+    res = b2.build(table)
+    rendered = render_table_slice(table.table_slice)
+    expected = (
+        f"{' > '.join(table.section_path)}\n{rendered}"
+        if table.section_path
+        else rendered
+    )
+    assert res.dense_text == res.sparse_text == expected
+    assert table.model_dump_json() == snapshot
+    assert res.structured_metadata.section_path == table.section_path
+    assert res.structured_metadata.provenance == table.provenance
+    assert res.structured_metadata.source_anchor == table.table_slice.source_anchor
+
+    # Empty section_path falls back identically to rendered table
+    no_heading = table.model_copy(update={"section_path": ()})
+    res_no_hdr = b2.build(no_heading)
+    assert res_no_hdr.dense_text == res_no_hdr.sparse_text == rendered
+
+    # TEXT_CHILD stays verbatim under representation-v2 (including whitespace)
+    _, child = text_chunks("   ")
+    res_child = b2.build(child)
+    assert res_child.dense_text == res_child.sparse_text == "   "

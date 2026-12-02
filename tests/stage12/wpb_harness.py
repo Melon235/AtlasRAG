@@ -419,6 +419,14 @@ WPB_REGISTERED_SUBMISSIONS: tuple[RegisteredSubmissionSpec, ...] = (
     ),
 )
 
+WPB_LOCAL_FIRST_PROFILE_ID = "local-first-7"
+WPB_LOCAL_FIRST_DEFERRED_SUBMISSIONS: dict[str, str] = {
+    "Sub-6": "DEFERRED_EXTERNAL_SEARCH_ENVIRONMENT_LIMITATION",
+}
+WPB_LOCAL_FIRST_SUBMISSIONS: tuple[RegisteredSubmissionSpec, ...] = tuple(
+    sub for sub in WPB_REGISTERED_SUBMISSIONS if sub.submission_id != "Sub-6"
+)
+
 
 _DISALLOWED_MOCK_PREFIXES = (
     "mock",

@@ -481,6 +481,7 @@ def build_stage10_runtime_config(
     milvus_port: int,
     model_device: str = "cuda",
     runtime_overrides: dict[str, object] | None = None,
+    part_i_overrides: dict[str, object] | None = None,
     cache_overrides: dict[str, object] | None = None,
     maintenance_overrides: dict[str, object] | None = None,
 ) -> RuntimeConfig:
@@ -546,6 +547,7 @@ def build_stage10_runtime_config(
                 "bm25_analyzer": "standard",
                 "milvus_schema_version": "schema-v1",
                 "milvus_index_version": "index-v1",
+                **(part_i_overrides or {}),
             },
             "retrieval": {
                 "query_construction_version": "query-construction-v1",
