@@ -724,6 +724,38 @@ def _unused_port() -> int:
         return int(probe.getsockname()[1])
 
 
+def build_live_startup_diagnostics(
+    *,
+    embedding_provider: Any,
+    reranker_provider: Any,
+    cuda_device_name: str,
+    torch_cuda_allocated_mib: float,
+    torch_cuda_reserved_mib: float,
+    model_init_elapsed_seconds: float,
+) -> dict[str, Any]:
+    """Build JSON-serializable CUDA startup diagnostics preserving pinned identity schemas."""
+    assert embedding_provider is not None
+    assert reranker_provider is not None
+    raw_emb = getattr(embedding_provider, "_provider", embedding_provider)
+    raw_rerank = getattr(reranker_provider, "_provider", reranker_provider)
+    assert raw_emb.identity.model_id == QWEN_MODEL_ID, raw_emb.identity
+    assert raw_emb.identity.model_revision == QWEN_REVISION, raw_emb.identity
+    assert raw_rerank.identity.model_id == BGE_RERANKER_MODEL_ID, raw_rerank.identity
+    assert raw_rerank.identity.model_revision == BGE_RERANKER_REVISION, (
+        raw_rerank.identity
+    )
+    return {
+        "embedding_class": type(raw_emb).__name__,
+        "embedding_identity": raw_emb.identity.model_dump(mode="json"),
+        "reranker_class": type(raw_rerank).__name__,
+        "reranker_identity": raw_rerank.identity.model_dump(mode="json"),
+        "cuda_device_name": str(cuda_device_name),
+        "torch_cuda_allocated_mib": round(float(torch_cuda_allocated_mib), 2),
+        "torch_cuda_reserved_mib": round(float(torch_cuda_reserved_mib), 2),
+        "model_init_elapsed_seconds": round(float(model_init_elapsed_seconds), 3),
+    }
+
+
 def _render_server_child_script(
     *,
     mode: RunnerMode,
@@ -746,6 +778,7 @@ def _render_server_child_script(
     run_dir: Path | None = None,
     execution_id: str = "wpb1-exec",
     manifest_digest: str = "",
+    offline_deny_deepseek: bool = False,
 ) -> str:
     return f"""
 import asyncio
@@ -777,13 +810,16 @@ import atlasrag.server.app as _app_mod
 from atlasrag.server.config import ServerConfig
 from atlasrag.server.launcher import ServerLauncher
 from stage12.wpb_harness import (
+    PLACEHOLDER_API_KEY,
     BudgetGuardConfig,
+    DenyAllDeepSeekTransport,
     GuardedDeepSeekTransport,
     PreSendCancellationBarrier,
     create_non_retrying_deepseek_transport,
 )
 from stage12.wpb_journal import DurableAcceptanceJournal
 from stage12.wpb1_runner import (
+    build_live_startup_diagnostics,
     start_guard_ipc_server,
     validate_effective_runtime_config,
 )
@@ -792,6 +828,7 @@ ownership_module.canonical_lock_path = lambda: Path({str(lock_file)!r})
 ipc_file = Path({str(ipc_file)!r})
 diag_file = Path({str(diag_file)!r})
 mode = {mode!r}
+offline_deny_deepseek = {offline_deny_deepseek!r}
 run_dir_raw = {str(run_dir) if run_dir is not None else ""!r}
 
 _orig_service_cls = _app_mod.ApplicationServerService
@@ -805,8 +842,13 @@ class _AcceptanceProbeServerService(_orig_service_cls):
 _app_mod.ApplicationServerService = _AcceptanceProbeServerService
 
 if mode == "live":
-    api_key_val = os.environ.get({api_key_env!r}, "").strip()
-    assert api_key_val, "Missing live DEEPSEEK_API_KEY env var inside child runner"
+    if offline_deny_deepseek:
+        assert not run_dir_raw, "offline_deny_deepseek must not use a durable run directory"
+        api_key_val = PLACEHOLDER_API_KEY
+        assert {searxng_url!r}.startswith(("http://", "https://"))
+    else:
+        api_key_val = os.environ.get({api_key_env!r}, "").strip()
+        assert api_key_val, "Missing live DEEPSEEK_API_KEY env var inside child runner"
     torch = importlib.import_module("torch")
     assert torch.cuda.is_available(), "CUDA required for live WP-B1 execution"
     from integration.stage10_helpers import build_stage10_runtime_config
@@ -818,6 +860,7 @@ if mode == "live":
         milvus_host={milvus_host!r},
         milvus_port={milvus_port!r},
         model_device={model_device!r},
+        maintenance_overrides={{"max_document_concurrency": 1}},
     )
     cfg = base_cfg.model_copy(
         update={{
@@ -836,10 +879,19 @@ if mode == "live":
             ),
         }}
     )
-    validate_effective_runtime_config(cfg, expected_device={model_device!r}, allow_mock_key=False)
-    inner_transport = create_non_retrying_deepseek_transport(timeout_seconds=60.0)
-    forbidden_secrets = (api_key_val,)
+    validate_effective_runtime_config(
+        cfg,
+        expected_device={model_device!r},
+        allow_mock_key=offline_deny_deepseek,
+    )
+    if offline_deny_deepseek:
+        inner_transport = DenyAllDeepSeekTransport()
+        forbidden_secrets = ()
+    else:
+        inner_transport = create_non_retrying_deepseek_transport(timeout_seconds=60.0)
+        forbidden_secrets = (api_key_val,)
 else:
+    assert not offline_deny_deepseek, "offline_deny_deepseek requires mode='live'"
     api_key_val = "mock-runner-dummy-key"
     from stage11.conftest import sample_runtime_config
     cfg = sample_runtime_config()
@@ -968,7 +1020,7 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
     validate_effective_runtime_config(
         runtime_config,
         expected_device=({model_device!r} if mode == "live" else "cpu"),
-        allow_mock_key=(mode != "live"),
+        allow_mock_key=(mode != "live" or offline_deny_deepseek),
     )
     guarded_client = httpx.AsyncClient(
         timeout=60.0,
@@ -1001,10 +1053,11 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
     )
     startup_stats = {{
         "mode": mode,
+        "offline_deny_deepseek": offline_deny_deepseek,
         "effective_runtime_spec": validate_effective_runtime_config(
             runtime_config,
             expected_device=({model_device!r} if mode == "live" else "cpu"),
-            allow_mock_key=(mode != "live"),
+            allow_mock_key=(mode != "live" or offline_deny_deepseek),
         ),
     }}
 
@@ -1033,24 +1086,16 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
     if mode == "live":
         async def _guarded_build(shared):
             torch = importlib.import_module("torch")
-            assert shared.embedding is not None
-            assert shared.reranker is not None
-            raw_emb = getattr(shared.embedding, "_provider", shared.embedding)
-            raw_rerank = getattr(shared.reranker, "_provider", shared.reranker)
-            assert raw_emb.identity.model_id == QWEN_MODEL_ID, raw_emb.identity
-            assert raw_emb.identity.model_revision == QWEN_REVISION, raw_emb.identity
-            assert raw_rerank.identity.model_id == BGE_RERANKER_MODEL_ID, raw_rerank.identity
-            assert raw_rerank.identity.model_revision == BGE_RERANKER_REVISION, raw_rerank.identity
-            startup_stats.update({{
-                "embedding_class": type(raw_emb).__name__,
-                "embedding_identity": dataclasses.asdict(raw_emb.identity),
-                "reranker_class": type(raw_rerank).__name__,
-                "reranker_identity": dataclasses.asdict(raw_rerank.identity),
-                "cuda_device_name": str(torch.cuda.get_device_name(0)),
-                "torch_cuda_allocated_mib": round(torch.cuda.memory_allocated() / (1024 * 1024), 2),
-                "torch_cuda_reserved_mib": round(torch.cuda.memory_reserved() / (1024 * 1024), 2),
-                "model_init_elapsed_seconds": round(time.perf_counter() - init_started, 3),
-            }})
+            startup_stats.update(
+                build_live_startup_diagnostics(
+                    embedding_provider=shared.embedding,
+                    reranker_provider=shared.reranker,
+                    cuda_device_name=str(torch.cuda.get_device_name(0)),
+                    torch_cuda_allocated_mib=torch.cuda.memory_allocated() / (1024 * 1024),
+                    torch_cuda_reserved_mib=torch.cuda.memory_reserved() / (1024 * 1024),
+                    model_init_elapsed_seconds=time.perf_counter() - init_started,
+                )
+            )
             updated_shared = dataclasses.replace(shared, deepseek_http=guarded_client)
             return await build_default_business(updated_shared)
 
@@ -1290,8 +1335,15 @@ def spawn_wpb1_server(
     run_dir: Path | None = None,
     execution_id: str = "wpb1-exec",
     manifest_digest: str = "",
+    offline_deny_deepseek: bool = False,
 ) -> Iterator[subprocess.Popen[str]]:
     """Launch ServerLauncher subprocess with serialized guard + IPC control."""
+    if offline_deny_deepseek and mode != "live":
+        raise ValueError("offline_deny_deepseek is only valid with mode='live'")
+    if offline_deny_deepseek and run_dir is not None:
+        raise ValueError(
+            "offline_deny_deepseek startup qualification must not bind a durable run_dir"
+        )
     lock_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(lock_file.parent, 0o700)
     kb = knowledge_dir or state_dir / "unused_kb"
@@ -1316,6 +1368,7 @@ def spawn_wpb1_server(
         run_dir=run_dir,
         execution_id=execution_id,
         manifest_digest=manifest_digest,
+        offline_deny_deepseek=offline_deny_deepseek,
     )
     env = dict(os.environ)
     env["PYTHONPATH"] = f"{REPO_ROOT / 'src'}:{REPO_ROOT / 'tests'}:{REPO_ROOT}" + (

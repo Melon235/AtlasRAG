@@ -91,8 +91,10 @@ from stage12.wpb1_runner import (
     MOCK_SYNTHETIC_QUALIFICATION_ID,
     REPO_ROOT,
     GuardIpcClient,
+    _render_server_child_script,
     _unused_port,
     build_frozen_manifest,
+    build_live_startup_diagnostics,
     claim_one_shot_execution,
     execute_registered_submissions_in_chromium,
     parse_live_execution_env,
@@ -1607,3 +1609,155 @@ def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) 
     serialized_report = json.dumps({"results": results, "diag": diag, "report": report})
     assert secret_marker not in serialized_report
     assert "mock-runner-dummy-key" not in serialized_report
+
+
+def test_wpb1_live_startup_diagnostics_serializes_pydantic_model_identities(
+    tmp_path: Path,
+) -> None:
+    """Live startup diagnostics serialize actual Pydantic FrozenModel identities cleanly."""
+    emb_identity = EmbeddingModelIdentity(
+        model_id=QWEN_MODEL_ID,
+        model_revision=QWEN_REVISION,
+        tokenizer_id=QWEN_MODEL_ID,
+        tokenizer_revision=QWEN_REVISION,
+        dimension=QWEN_DIMENSION,
+        device="cuda:0",
+    )
+    rerank_identity = RerankerModelIdentity(
+        model_id=BGE_RERANKER_MODEL_ID,
+        model_revision=BGE_RERANKER_REVISION,
+        tokenizer_id=BGE_RERANKER_MODEL_ID,
+        tokenizer_revision=BGE_RERANKER_REVISION,
+        device="cuda:0",
+        dtype="float16",
+        max_input_tokens=8192,
+    )
+
+    class _FakeQwen:
+        identity = emb_identity
+
+    class _FakeBge:
+        identity = rerank_identity
+
+    class _FakeGuardedWrapper:
+        def __init__(self, provider: Any) -> None:
+            self._provider = provider
+
+        @property
+        def identity(self) -> Any:
+            return self._provider.identity
+
+    raw_diag = build_live_startup_diagnostics(
+        embedding_provider=_FakeGuardedWrapper(_FakeQwen()),
+        reranker_provider=_FakeGuardedWrapper(_FakeBge()),
+        cuda_device_name="NVIDIA GeForce RTX 3070 Laptop GPU",
+        torch_cuda_allocated_mib=1809.4321,
+        torch_cuda_reserved_mib=2144.0,
+        model_init_elapsed_seconds=8.12345,
+    )
+
+    encoded = json.dumps(raw_diag)
+    decoded = json.loads(encoded)
+
+    assert decoded["embedding_class"] == "_FakeQwen"
+    assert decoded["reranker_class"] == "_FakeBge"
+    assert decoded["embedding_identity"] == {
+        "model_id": QWEN_MODEL_ID,
+        "model_revision": QWEN_REVISION,
+        "tokenizer_id": QWEN_MODEL_ID,
+        "tokenizer_revision": QWEN_REVISION,
+        "dimension": 1024,
+        "device": "cuda:0",
+    }
+    assert decoded["reranker_identity"] == {
+        "model_id": BGE_RERANKER_MODEL_ID,
+        "model_revision": BGE_RERANKER_REVISION,
+        "tokenizer_id": BGE_RERANKER_MODEL_ID,
+        "tokenizer_revision": BGE_RERANKER_REVISION,
+        "device": "cuda:0",
+        "dtype": "float16",
+        "max_input_tokens": 8192,
+    }
+    assert decoded["cuda_device_name"] == "NVIDIA GeForce RTX 3070 Laptop GPU"
+    assert decoded["torch_cuda_allocated_mib"] == 1809.43
+    assert decoded["torch_cuda_reserved_mib"] == 2144.0
+    assert decoded["model_init_elapsed_seconds"] == 8.123
+
+    # Verify rendered server child scripts use build_live_startup_diagnostics and enforce
+    # strict deny-all isolation when offline_deny_deepseek=True vs live key+transport otherwise.
+    deny_script = _render_server_child_script(
+        mode="live",
+        postgres_dsn="postgresql+psycopg://u:p@127.0.0.1:5432/db",
+        knowledge_dir=tmp_path / "kb",
+        redis_host="127.0.0.1",
+        redis_port=6379,
+        milvus_host="127.0.0.1",
+        milvus_port=19530,
+        searxng_url="http://127.0.0.1:8080",
+        state_dir=tmp_path / "state",
+        lock_file=tmp_path / "runtime.lock",
+        ipc_file=tmp_path / "ipc.json",
+        ipc_token="tok",
+        diag_file=tmp_path / "diag.json",
+        port=18000,
+        api_key_env="DEEPSEEK_API_KEY",
+        model_device="cuda",
+        mock_http_port=None,
+        offline_deny_deepseek=True,
+    )
+    compile(deny_script, "<wpb1-deny-script>", "exec")
+    assert "build_live_startup_diagnostics(" in deny_script
+    assert "dataclasses.asdict(raw_emb.identity)" not in deny_script
+    assert "DenyAllDeepSeekTransport()" in deny_script
+
+    live_script = _render_server_child_script(
+        mode="live",
+        postgres_dsn="postgresql+psycopg://u:p@127.0.0.1:5432/db",
+        knowledge_dir=tmp_path / "kb",
+        redis_host="127.0.0.1",
+        redis_port=6379,
+        milvus_host="127.0.0.1",
+        milvus_port=19530,
+        searxng_url="http://127.0.0.1:8080",
+        state_dir=tmp_path / "state",
+        lock_file=tmp_path / "runtime.lock",
+        ipc_file=tmp_path / "ipc.json",
+        ipc_token="tok",
+        diag_file=tmp_path / "diag.json",
+        port=18000,
+        api_key_env="DEEPSEEK_API_KEY",
+        model_device="cuda",
+        mock_http_port=None,
+        offline_deny_deepseek=False,
+    )
+    compile(live_script, "<wpb1-live-script>", "exec")
+    assert "build_live_startup_diagnostics(" in live_script
+    assert "create_non_retrying_deepseek_transport(" in live_script
+    assert "Missing live DEEPSEEK_API_KEY" in live_script
+
+    with pytest.raises(ValueError, match="mode='live'"):
+        with spawn_wpb1_server(
+            mode="mock",
+            state_dir=tmp_path / "m_state",
+            lock_file=tmp_path / "m.lock",
+            ipc_file=tmp_path / "m_ipc.json",
+            ipc_token="tok",
+            diag_file=tmp_path / "m_diag.json",
+            port=18001,
+            offline_deny_deepseek=True,
+        ):
+            pass
+
+    with pytest.raises(ValueError, match="durable run_dir"):
+        with spawn_wpb1_server(
+            mode="live",
+            state_dir=tmp_path / "l_state",
+            lock_file=tmp_path / "l.lock",
+            ipc_file=tmp_path / "l_ipc.json",
+            ipc_token="tok",
+            diag_file=tmp_path / "l_diag.json",
+            port=18002,
+            run_dir=tmp_path / "runs",
+            offline_deny_deepseek=True,
+        ):
+            pass

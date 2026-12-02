@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ import anyio
 import httpx
 import pytest
 from redis.asyncio import Redis
+from stage12.wpb1_runner import EXPECTED_CHUNK_COUNTS, GuardIpcClient, spawn_wpb1_server
 from stage12.wpb_harness import (
     WPB_CORPUS_TOTAL_BYTES,
     materialize_synthetic_corpus,
@@ -26,6 +28,11 @@ from stage12.wpb_harness import (
 import atlasrag.runtime.ownership as ownership_module
 from atlasrag.cli.main import EXIT_OK
 from atlasrag.cli.main import main as cli_main
+from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION
+from atlasrag.providers.reranker.bge import (
+    BGE_RERANKER_MODEL_ID,
+    BGE_RERANKER_REVISION,
+)
 from atlasrag.repositories.postgres.pool import PostgresPool
 from atlasrag.repositories.postgres.records import IngestionStatus
 from atlasrag.repositories.postgres.uow import PostgresUnitOfWork
@@ -488,3 +495,244 @@ async def test_s12_wpb0_real_gpu_infra_and_synthetic_corpus_prep(
             Path(out_path).write_text(
                 json.dumps(evidence, indent=2) + "\n", encoding="utf-8"
             )
+
+
+@pytest.mark.asyncio
+async def test_s12_wpb1_real_cuda_startup_qualification_deny_all(
+    postgres_dsn: str,
+    milvus_uri: str,
+    tmp_path: Path,
+) -> None:
+    """Exercise the real WP-B1 startup hook & business composition with deny-all DeepSeek."""
+    _require_wpb0_real_prep()
+    _, (redis_host, redis_port), (milvus_host, milvus_port) = parse_stage10_endpoints()
+    env_file = Path(os.environ["ATLASRAG_STAGE10B_ENV_FILE"])
+    searxng_url = parse_env_file(env_file)["ATLASRAG_SEARXNG_URL"].rstrip("/")
+
+    baseline_vram = _sample_vram_mib()
+    baseline_ram = _sample_ram_mib()
+
+    knowledge_dir = tmp_path / "kb"
+    digests = materialize_synthetic_corpus(knowledge_dir)
+    assert len(digests) == 4
+    assert (
+        sum((knowledge_dir / name).stat().st_size for name in digests)
+        == WPB_CORPUS_TOTAL_BYTES
+    )
+
+    state_dir = tmp_path / "state"
+    lock_file = tmp_path / "lock" / "runtime.lock"
+    ipc_file = tmp_path / "ipc" / "guard_ipc.json"
+    diag_file = tmp_path / "diag.json"
+    ipc_token = secrets.token_hex(24)
+
+    async with stage10_isolation_guard(
+        redis_host=redis_host, redis_port=redis_port, milvus_uri=milvus_uri
+    ):
+        with spawn_wpb1_server(
+            mode="live",
+            postgres_dsn=postgres_dsn,
+            knowledge_dir=knowledge_dir,
+            redis_host=redis_host,
+            redis_port=redis_port,
+            milvus_host=milvus_host,
+            milvus_port=milvus_port,
+            searxng_url=searxng_url,
+            state_dir=state_dir,
+            lock_file=lock_file,
+            ipc_file=ipc_file,
+            ipc_token=ipc_token,
+            diag_file=diag_file,
+            port=_unused_port(),
+            model_device="cuda",
+            run_dir=None,
+            offline_deny_deepseek=True,
+        ) as proc:
+            base_url = json.loads(
+                read_secure_local_file(server_discovery_path(state_dir))
+            )["url"]
+            ipc_port = int(json.loads(ipc_file.read_text(encoding="utf-8"))["port"])
+            ipc = GuardIpcClient(port=ipc_port, token=ipc_token, timeout=30.0)
+
+            def _sync_verify_and_stop() -> dict[str, Any]:
+                rc_sync, out_sync, err_sync = _run_cli_with_lock(
+                    lock_file,
+                    [
+                        "sync",
+                        "--poll-interval",
+                        "0.1",
+                        "--state-dir",
+                        str(state_dir),
+                        "--json",
+                    ],
+                )
+                if rc_sync != EXIT_OK:
+                    _run_cli_with_lock(
+                        lock_file,
+                        [
+                            "stop",
+                            "--timeout",
+                            "10.0",
+                            "--state-dir",
+                            str(state_dir),
+                            "--json",
+                        ],
+                    )
+                    srv_out, srv_err = proc.communicate(timeout=10.0)
+                    raise AssertionError(
+                        f"sync failed ({rc_sync}): {out_sync}\n{err_sync}\n"
+                        f"server_stdout={srv_out}\nserver_stderr={srv_err}"
+                    )
+
+                with httpx.Client(
+                    base_url=base_url,
+                    follow_redirects=False,
+                    trust_env=False,
+                    timeout=20.0,
+                ) as client:
+                    live_resp = client.get("/api/v1/health/live")
+                    assert live_resp.status_code == 200
+                    live_body = live_resp.json()
+
+                    ready_resp = client.get("/api/v1/health/ready")
+                    assert ready_resp.status_code == 200
+                    ready_body = ready_resp.json()
+                    assert ready_body["ready"] is True, ready_body
+
+                    status_resp = client.get("/api/v1/status")
+                    assert status_resp.status_code == 200
+                    status_body = status_resp.json()
+
+                assert status_body["mode"] == "SERVING", status_body
+                assert status_body["ready"] is True, status_body
+                assert status_body["knowledge_verified"] is True, status_body
+                assert status_body["query_cache"] == "ACTIVE", status_body
+                for dep_name in (
+                    "postgres",
+                    "milvus",
+                    "redis",
+                    "searxng",
+                    "embedding",
+                    "reranker",
+                ):
+                    assert status_body["dependencies"][dep_name] == "HEALTHY", (
+                        f"{dep_name} not HEALTHY: {status_body}"
+                    )
+
+                ipc_status = ipc.call("status")
+                assert ipc_status["guard"]["admitted_attempts"] == 0, ipc_status
+                assert ipc_status["guard"]["blocked_attempts"] == 0, ipc_status
+                assert ipc_status["guard"]["halted"] is False, ipc_status
+
+                post_load_vram = _sample_vram_mib()
+                post_load_ram = _sample_ram_mib()
+
+                rc_stop, out_stop, err_stop = _run_cli_with_lock(
+                    lock_file,
+                    [
+                        "stop",
+                        "--timeout",
+                        "20.0",
+                        "--state-dir",
+                        str(state_dir),
+                        "--json",
+                    ],
+                )
+                assert rc_stop == EXIT_OK, f"stop failed: {out_stop}\n{err_stop}"
+                stop_receipt = json.loads(out_stop)
+                assert stop_receipt["status"] == "CLEAN_SHUTDOWN", stop_receipt
+                assert proc.wait(timeout=10.0) == EXIT_OK
+                assert not server_discovery_path(state_dir).exists()
+                assert not control_token_path(state_dir).exists()
+
+                return {
+                    "health_live": live_body,
+                    "health_ready": ready_body,
+                    "status_response": status_body,
+                    "post_load_vram": post_load_vram,
+                    "post_load_ram": post_load_ram,
+                    "stop_receipt": stop_receipt,
+                }
+
+            runtime_results = await anyio.to_thread.run_sync(_sync_verify_and_stop)
+
+            doc_summary: list[dict[str, Any]] = []
+            total_chunks = 0
+            pool = PostgresPool(postgres_dsn, min_size=1, max_size=2)
+            await pool.open()
+            try:
+                async with PostgresUnitOfWork(pool) as unit:
+                    docs = sorted(
+                        await unit.documents.list(),
+                        key=lambda d: d.relative_source_path,
+                    )
+                    assert [d.relative_source_path for d in docs] == sorted(
+                        digests.keys()
+                    )
+                    for doc in docs:
+                        assert doc.ingestion_status is IngestionStatus.READY
+                        assert doc.current_revision_id is not None
+                        chunk_count = await unit.chunks.count_revision(
+                            doc.document_id, doc.current_revision_id
+                        )
+                        expected_count = EXPECTED_CHUNK_COUNTS[doc.relative_source_path]
+                        assert chunk_count == expected_count, (
+                            doc.relative_source_path,
+                            chunk_count,
+                            expected_count,
+                        )
+                        total_chunks += chunk_count
+                        doc_summary.append(
+                            {
+                                "relative_source_path": doc.relative_source_path,
+                                "ingestion_status": doc.ingestion_status.value,
+                                "chunk_count": chunk_count,
+                            }
+                        )
+                    assert total_chunks == 13, total_chunks
+            finally:
+                await pool.close()
+
+        diag = json.loads(diag_file.read_text(encoding="utf-8"))
+        startup = diag["startup"]
+        assert startup["mode"] == "live"
+        assert startup["offline_deny_deepseek"] is True
+        assert startup["embedding_class"] == "QwenEmbeddingProvider"
+        assert startup["reranker_class"] == "BgeRerankerProvider"
+        assert startup["embedding_identity"]["model_id"] == QWEN_MODEL_ID
+        assert startup["embedding_identity"]["model_revision"] == QWEN_REVISION
+        assert startup["embedding_identity"]["dimension"] == 1024
+        assert "cuda" in startup["embedding_identity"]["device"]
+        assert startup["reranker_identity"]["model_id"] == BGE_RERANKER_MODEL_ID
+        assert startup["reranker_identity"]["model_revision"] == BGE_RERANKER_REVISION
+        assert startup["reranker_identity"]["dtype"] == "float16"
+        assert startup["reranker_identity"]["max_input_tokens"] == 8192
+        assert "cuda" in startup["reranker_identity"]["device"]
+        assert startup["model_init_elapsed_seconds"] > 0.0
+        assert startup["torch_cuda_allocated_mib"] > 0.0
+        assert startup["torch_cuda_reserved_mib"] >= startup["torch_cuda_allocated_mib"]
+
+        guard_snap = diag["guard"]
+        assert guard_snap["admitted_attempts"] == 0
+        assert guard_snap["total_tokens"] == 0
+        assert guard_snap["estimated_cost_usd"] == "0.000000000"
+        assert guard_snap["halted"] is False
+
+        qual_evidence = {
+            "baseline_vram": baseline_vram,
+            "baseline_ram": baseline_ram,
+            "post_load_vram": runtime_results["post_load_vram"],
+            "post_load_ram": runtime_results["post_load_ram"],
+            "startup_diagnostics": startup,
+            "health_live": runtime_results["health_live"],
+            "health_ready": runtime_results["health_ready"],
+            "status_response": runtime_results["status_response"],
+            "corpus_digests": digests,
+            "corpus_total_bytes": WPB_CORPUS_TOTAL_BYTES,
+            "ingested_documents": doc_summary,
+            "total_chunks": total_chunks,
+            "guard": guard_snap,
+            "stop_receipt": runtime_results["stop_receipt"],
+            "paid_admissions": 0,
+        }
+        print(f"WPB1_STARTUP_QUAL_JSON={json.dumps(qual_evidence)}")

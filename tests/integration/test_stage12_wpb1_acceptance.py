@@ -163,6 +163,7 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
         milvus_host=milvus_host,
         milvus_port=milvus_port,
         model_device="cuda",
+        maintenance_overrides={"max_document_concurrency": 1},
     )
     effective_cfg = base_cfg.model_copy(
         update={
