@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+from pydantic import SecretStr
 
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION
@@ -157,6 +158,51 @@ def validate_effective_runtime_config(
         "generation_prompt_version": runtime_config.answer.generation_prompt_version,
         "compression_strategy": runtime_config.answer.compression_strategy,
     }
+
+
+def build_wpb1_live_runtime_config(
+    *,
+    postgres_dsn: str,
+    knowledge_directory: Path,
+    redis_host: str,
+    redis_port: int,
+    milvus_host: str,
+    milvus_port: int,
+    searxng_url: str,
+    api_key: str,
+    model_device: str = "cuda",
+) -> RuntimeConfig:
+    """Build the single shared WP-B1 live effective RuntimeConfig for parent & child."""
+    from integration.stage10_helpers import build_stage10_runtime_config
+
+    base_cfg = build_stage10_runtime_config(
+        postgres_dsn=postgres_dsn,
+        knowledge_directory=knowledge_directory,
+        redis_host=redis_host,
+        redis_port=redis_port,
+        milvus_host=milvus_host,
+        milvus_port=milvus_port,
+        model_device=model_device,
+        part_i_overrides={"representation_version": "representation-v2"},
+        maintenance_overrides={"max_document_concurrency": 1},
+    )
+    return base_cfg.model_copy(
+        update={
+            "infrastructure": base_cfg.infrastructure.model_copy(
+                update={"searxng_url": searxng_url}
+            ),
+            "models": base_cfg.models.model_copy(
+                update={
+                    "query_model_id": "deepseek-flash",
+                    "generation_model_id": "deepseek-flash",
+                    "deepseek_api_key": SecretStr(api_key),
+                }
+            ),
+            "answer": base_cfg.answer.model_copy(
+                update={"web_evidence_strategy": "sanitized-content"}
+            ),
+        }
+    )
 
 
 def compute_runtime_fingerprint(
@@ -874,6 +920,7 @@ from stage12.wpb_harness import (
 from stage12.wpb_journal import DurableAcceptanceJournal
 from stage12.wpb1_runner import (
     build_live_startup_diagnostics,
+    build_wpb1_live_runtime_config,
     serialize_production_observation,
     start_guard_ipc_server,
     validate_effective_runtime_config,
@@ -906,34 +953,16 @@ if mode == "live":
         assert api_key_val, "Missing live DEEPSEEK_API_KEY env var inside child runner"
     torch = importlib.import_module("torch")
     assert torch.cuda.is_available(), "CUDA required for live WP-B1 execution"
-    from integration.stage10_helpers import build_stage10_runtime_config
-    base_cfg = build_stage10_runtime_config(
+    cfg = build_wpb1_live_runtime_config(
         postgres_dsn={postgres_dsn!r},
         knowledge_directory=Path({str(knowledge_dir)!r}),
         redis_host={redis_host!r},
         redis_port={redis_port!r},
         milvus_host={milvus_host!r},
         milvus_port={milvus_port!r},
+        searxng_url={searxng_url!r},
+        api_key=api_key_val,
         model_device={model_device!r},
-        part_i_overrides={{"representation_version": "representation-v2"}},
-        maintenance_overrides={{"max_document_concurrency": 1}},
-    )
-    cfg = base_cfg.model_copy(
-        update={{
-            "infrastructure": base_cfg.infrastructure.model_copy(
-                update={{"searxng_url": {searxng_url!r}}}
-            ),
-            "models": base_cfg.models.model_copy(
-                update={{
-                    "query_model_id": "deepseek-flash",
-                    "generation_model_id": "deepseek-flash",
-                    "deepseek_api_key": SecretStr(api_key_val),
-                }}
-            ),
-            "answer": base_cfg.answer.model_copy(
-                update={{"web_evidence_strategy": "sanitized-content"}}
-            ),
-        }}
     )
     validate_effective_runtime_config(
         cfg,

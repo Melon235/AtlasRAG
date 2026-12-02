@@ -15,13 +15,13 @@ from typing import Any
 import anyio
 import httpx
 import pytest
-from pydantic import SecretStr
 from redis import Redis
 from stage12.wpb1_runner import (
     EXPECTED_CHUNK_COUNTS,
     GuardIpcClient,
     _unused_port,
     build_frozen_manifest,
+    build_wpb1_live_runtime_config,
     claim_one_shot_execution,
     execute_registered_submissions_in_chromium,
     finalize_wpb1_run_journal,
@@ -47,6 +47,7 @@ import atlasrag.runtime.ownership as ownership_module
 from atlasrag.application.hashing import request_hash
 from atlasrag.cli.main import EXIT_OK
 from atlasrag.cli.main import main as cli_main
+from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.requests import QueryFilters, UserTurnRequest
 from atlasrag.providers.cache.keys import query_cache_key
 from atlasrag.repositories.postgres.pool import PostgresPool
@@ -57,7 +58,6 @@ from atlasrag.server.auth import (
     server_discovery_path,
 )
 from integration.stage10_helpers import (
-    build_stage10_runtime_config,
     parse_stage10_endpoints,
     stage10_isolation_guard,
     verify_stage10_service_ownership,
@@ -132,6 +132,32 @@ def _run_cli_with_lock(lock_file: Path, argv: list[str]) -> tuple[int, str, str]
         ownership_module.canonical_lock_path = orig_lock
 
 
+def build_formal_live_acceptance_runtime_config(
+    *,
+    postgres_dsn: str,
+    knowledge_directory: Path,
+    redis_host: str,
+    redis_port: int,
+    milvus_host: str,
+    milvus_port: int,
+    searxng_url: str,
+    api_key: str,
+    model_device: str = "cuda",
+) -> RuntimeConfig:
+    """Construct the formal live acceptance parent effective RuntimeConfig."""
+    return build_wpb1_live_runtime_config(
+        postgres_dsn=postgres_dsn,
+        knowledge_directory=knowledge_directory,
+        redis_host=redis_host,
+        redis_port=redis_port,
+        milvus_host=milvus_host,
+        milvus_port=milvus_port,
+        searxng_url=searxng_url,
+        api_key=api_key,
+        model_device=model_device,
+    )
+
+
 @pytest.mark.asyncio
 async def test_s12_wpb1_bounded_real_rag_acceptance(
     postgres_dsn: str,
@@ -158,32 +184,16 @@ async def test_s12_wpb1_bounded_real_rag_acceptance(
         == WPB_CORPUS_TOTAL_BYTES
     )
 
-    base_cfg = build_stage10_runtime_config(
+    effective_cfg = build_formal_live_acceptance_runtime_config(
         postgres_dsn=postgres_dsn,
         knowledge_directory=knowledge_dir,
         redis_host=redis_host,
         redis_port=redis_port,
         milvus_host=milvus_host,
         milvus_port=milvus_port,
+        searxng_url=searxng_url,
+        api_key=auth.api_key,
         model_device="cuda",
-        maintenance_overrides={"max_document_concurrency": 1},
-    )
-    effective_cfg = base_cfg.model_copy(
-        update={
-            "infrastructure": base_cfg.infrastructure.model_copy(
-                update={"searxng_url": searxng_url}
-            ),
-            "models": base_cfg.models.model_copy(
-                update={
-                    "query_model_id": "deepseek-flash",
-                    "generation_model_id": "deepseek-flash",
-                    "deepseek_api_key": SecretStr(auth.api_key),
-                }
-            ),
-            "answer": base_cfg.answer.model_copy(
-                update={"web_evidence_strategy": "sanitized-content"}
-            ),
-        }
     )
 
     manifest = build_frozen_manifest(

@@ -19,8 +19,14 @@ import anyio
 import httpx
 import pytest
 from redis.asyncio import Redis
-from stage12.wpb1_runner import EXPECTED_CHUNK_COUNTS, GuardIpcClient, spawn_wpb1_server
+from stage12.wpb1_runner import (
+    EXPECTED_CHUNK_COUNTS,
+    GuardIpcClient,
+    build_frozen_manifest,
+    spawn_wpb1_server,
+)
 from stage12.wpb_harness import (
+    PLACEHOLDER_API_KEY,
     WPB_CORPUS_TOTAL_BYTES,
     materialize_synthetic_corpus,
 )
@@ -28,6 +34,7 @@ from stage12.wpb_harness import (
 import atlasrag.runtime.ownership as ownership_module
 from atlasrag.cli.main import EXIT_OK
 from atlasrag.cli.main import main as cli_main
+from atlasrag.config.fingerprint import pipeline_fingerprint, runtime_fingerprint
 from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION
 from atlasrag.providers.reranker.bge import (
     BGE_RERANKER_MODEL_ID,
@@ -718,6 +725,47 @@ async def test_s12_wpb1_real_cuda_startup_qualification_deny_all(
         assert guard_snap["total_tokens"] == 0
         assert guard_snap["estimated_cost_usd"] == "0.000000000"
         assert guard_snap["halted"] is False
+
+        from integration.test_stage12_wpb1_acceptance import (
+            build_formal_live_acceptance_runtime_config,
+        )
+
+        parent_cfg = build_formal_live_acceptance_runtime_config(
+            postgres_dsn=postgres_dsn,
+            knowledge_directory=knowledge_dir,
+            redis_host=redis_host,
+            redis_port=redis_port,
+            milvus_host=milvus_host,
+            milvus_port=milvus_port,
+            searxng_url=searxng_url,
+            api_key=PLACEHOLDER_API_KEY,
+            model_device="cuda",
+        )
+        assert parent_cfg.part_i.representation_version == "representation-v2"
+        parent_manifest = build_frozen_manifest(
+            qualified_commit="0" * 40,
+            model_device="cuda",
+            runtime_config=parent_cfg,
+            allow_mock_key=True,
+            repo_root=REPO_ROOT,
+        )
+        assert parent_manifest.acceptance_profile == "local-first-7"
+        assert [s["submission_id"] for s in parent_manifest.registered_submissions] == [
+            "Sub-1",
+            "Sub-2",
+            "Sub-3",
+            "Sub-4",
+            "Sub-5",
+            "Sub-7",
+            "Sub-8",
+        ]
+        assert startup["effective_runtime_spec"] == parent_manifest.model_config_spec
+        assert runtime_results["status_response"][
+            "pipeline_fingerprint"
+        ] == pipeline_fingerprint(parent_cfg)
+        assert runtime_results["status_response"][
+            "runtime_fingerprint"
+        ] == runtime_fingerprint(parent_cfg)
 
         qual_evidence = {
             "baseline_vram": baseline_vram,

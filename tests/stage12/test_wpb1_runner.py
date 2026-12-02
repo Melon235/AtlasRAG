@@ -26,6 +26,7 @@ import atlasrag.runtime.ownership as ownership_module
 from atlasrag._canonical import canonical_sha256
 from atlasrag.cli.main import EXIT_OK
 from atlasrag.cli.main import main as cli_main
+from atlasrag.config.fingerprint import pipeline_fingerprint, runtime_fingerprint
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.enums import RetrievalChunkType, SourceType
 from atlasrag.domain.indexing.models import EmbeddingModelIdentity
@@ -101,7 +102,9 @@ from stage12.wpb1_runner import (
     assert_no_unexpected_web_invocation,
     build_frozen_manifest,
     build_live_startup_diagnostics,
+    build_wpb1_live_runtime_config,
     claim_one_shot_execution,
+    compute_runtime_fingerprint,
     execute_registered_submissions_in_chromium,
     finalize_wpb1_run_journal,
     normalize_shutdown_receipt,
@@ -2196,3 +2199,111 @@ def test_local_first_profile_manifest_and_no_unexpected_web_guards() -> None:
                 "raw_sse_summary": {"progress": []},
             }
         )
+
+
+def test_f12_final_01_formal_live_entry_config_and_child_parity(tmp_path: Path) -> None:
+    """F12-FINAL-01: Formal live acceptance parent matches child server effective config & manifest."""
+    from integration.test_stage12_wpb1_acceptance import (
+        build_formal_live_acceptance_runtime_config,
+    )
+
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir(parents=True, exist_ok=True)
+    claim_root = tmp_path / "isolated_state"
+    dsn = "postgresql://postgres:postgres@127.0.0.1:5432/atlasrag"
+    parent_cfg = build_formal_live_acceptance_runtime_config(
+        postgres_dsn=dsn,
+        knowledge_directory=kb_dir,
+        redis_host="127.0.0.1",
+        redis_port=6379,
+        milvus_host="127.0.0.1",
+        milvus_port=19530,
+        searxng_url="http://127.0.0.1:18080",
+        api_key=PLACEHOLDER_API_KEY,
+        model_device="cuda",
+    )
+    assert parent_cfg.part_i.representation_version == "representation-v2"
+
+    parent_spec = validate_effective_runtime_config(
+        parent_cfg,
+        expected_device="cuda",
+        allow_mock_key=True,
+    )
+    assert parent_spec["representation_version"] == "representation-v2"
+    manifest = build_frozen_manifest(
+        qualified_commit="a" * 40,
+        model_device="cuda",
+        runtime_config=parent_cfg,
+        allow_mock_key=True,
+        repo_root=REPO_ROOT,
+    )
+    assert manifest.acceptance_profile == "local-first-7"
+    assert manifest.deferred_submissions == {
+        "Sub-6": "DEFERRED_EXTERNAL_SEARCH_ENVIRONMENT_LIMITATION"
+    }
+    assert [s["submission_id"] for s in manifest.registered_submissions] == [
+        "Sub-1",
+        "Sub-2",
+        "Sub-3",
+        "Sub-4",
+        "Sub-5",
+        "Sub-7",
+        "Sub-8",
+    ]
+    assert manifest.model_config_spec == parent_spec
+
+    rendered_child = _render_server_child_script(
+        mode="live",
+        postgres_dsn=dsn,
+        knowledge_dir=kb_dir,
+        redis_host="127.0.0.1",
+        redis_port=6379,
+        milvus_host="127.0.0.1",
+        milvus_port=19530,
+        searxng_url="http://127.0.0.1:18080",
+        state_dir=tmp_path / "state",
+        lock_file=tmp_path / "lock" / "runtime.lock",
+        ipc_file=tmp_path / "ipc" / "ipc.json",
+        ipc_token="test-token",
+        diag_file=tmp_path / "diag.json",
+        port=18123,
+        api_key_env="DEEPSEEK_API_KEY",
+        model_device="cuda",
+        mock_http_port=None,
+        offline_deny_deepseek=True,
+    )
+    assert "cfg = build_wpb1_live_runtime_config(" in rendered_child
+    child_cfg = build_wpb1_live_runtime_config(
+        postgres_dsn=dsn,
+        knowledge_directory=kb_dir,
+        redis_host="127.0.0.1",
+        redis_port=6379,
+        milvus_host="127.0.0.1",
+        milvus_port=19530,
+        searxng_url="http://127.0.0.1:18080",
+        api_key=PLACEHOLDER_API_KEY,
+        model_device="cuda",
+    )
+    assert pipeline_fingerprint(parent_cfg) == pipeline_fingerprint(child_cfg)
+    assert runtime_fingerprint(parent_cfg) == runtime_fingerprint(child_cfg)
+    assert (
+        compute_runtime_fingerprint(
+            model_device=child_cfg.models.model_device,
+            web_evidence_strategy=child_cfg.answer.web_evidence_strategy,
+            embedding_dimension=child_cfg.part_i.embedding_dimension,
+            representation_version=child_cfg.part_i.representation_version,
+            query_cache_enabled=child_cfg.cache.query_cache_enabled,
+            parent_cache_enabled=child_cfg.cache.parent_cache_enabled,
+            generation_prompt_version=child_cfg.answer.generation_prompt_version,
+            compression_strategy=child_cfg.answer.compression_strategy,
+        )
+        == manifest.runtime_config_fingerprint
+    )
+    assert (
+        validate_effective_runtime_config(
+            child_cfg, expected_device="cuda", allow_mock_key=True
+        )
+        == parent_spec
+    )
+    isolated_claim_dir = default_live_claim_dir({"XDG_STATE_HOME": str(claim_root)})
+    assert not isolated_claim_dir.exists()
