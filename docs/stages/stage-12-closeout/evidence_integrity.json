@@ -1,0 +1,210 @@
+{
+  "schema_version": 1,
+  "stage": "12",
+  "accepted_candidate_commit": "7693b72d83bb66a971381d337ca7338fc75813f5",
+  "manifest_digest": "bd060b31956cfec5a1473662dec74d112c0b1914136f511239f076f91fea631e",
+  "historical_wpb1_artifacts": {
+    "live_claims/.store_namespace.json": {
+      "size": 28,
+      "sha256": "f7912d5949f05401e9424ffa2f34e2ebbb4d6121dfaa3b2b30264454795334cc",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/.store_namespace.json"
+    },
+    "live_claims/auth_64731aea8766069fd5d61e512b7b817852e9d1369e9e98e0c7e1466d8d3880fd.claim.json": {
+      "size": 593,
+      "sha256": "ecf1fdd57013827b14a958e8e0fcc63ebeb6398834bd8104bfd3518ffbe9f18b",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/auth_64731aea8766069fd5d61e512b7b817852e9d1369e9e98e0c7e1466d8d3880fd.claim.json"
+    },
+    "live_claims/auth_6955f9b9c7d6895b8b1d719a9ee8799cc581b2212ea6e3623c0e1cadc7029320.claim.json": {
+      "size": 591,
+      "sha256": "2978df26a225c2839ce00285c83b89d40ca36f9532490f896fb2f4800f69c725",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/auth_6955f9b9c7d6895b8b1d719a9ee8799cc581b2212ea6e3623c0e1cadc7029320.claim.json"
+    },
+    "live_claims/auth_e125a5d5a1ddc4df06b05fdc1e081904e2ad113788d1101c070dbe0818d4b3f1.claim.json": {
+      "size": 589,
+      "sha256": "a3459ee9abf3cf47791410e20f29817db5b645582c671ee2cc745677d527fa92",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/auth_e125a5d5a1ddc4df06b05fdc1e081904e2ad113788d1101c070dbe0818d4b3f1.claim.json"
+    },
+    "live_claims/exec_wpb1-0928c33cfee0-c2b549e16ccd.claim.json": {
+      "size": 591,
+      "sha256": "2978df26a225c2839ce00285c83b89d40ca36f9532490f896fb2f4800f69c725",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/exec_wpb1-0928c33cfee0-c2b549e16ccd.claim.json"
+    },
+    "live_claims/exec_wpb1-8ffad49e4f53-3440d94e7d35.claim.json": {
+      "size": 589,
+      "sha256": "a3459ee9abf3cf47791410e20f29817db5b645582c671ee2cc745677d527fa92",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/exec_wpb1-8ffad49e4f53-3440d94e7d35.claim.json"
+    },
+    "live_claims/exec_wpb1-ee7f3c8848cd-63d92b35e08c.claim.json": {
+      "size": 593,
+      "sha256": "ecf1fdd57013827b14a958e8e0fcc63ebeb6398834bd8104bfd3518ffbe9f18b",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/exec_wpb1-ee7f3c8848cd-63d92b35e08c.claim.json"
+    },
+    "live_claims/manifest_3440d94e7d35cdecc49f0a016b5fd71ee8d731bcfe4a395d0e59b847db5ce8d0.claim.json": {
+      "size": 589,
+      "sha256": "a3459ee9abf3cf47791410e20f29817db5b645582c671ee2cc745677d527fa92",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/manifest_3440d94e7d35cdecc49f0a016b5fd71ee8d731bcfe4a395d0e59b847db5ce8d0.claim.json"
+    },
+    "live_claims/manifest_63d92b35e08c4b36e6f985b776045325ad47be6d416cde488c300d3e920828a0.claim.json": {
+      "size": 593,
+      "sha256": "ecf1fdd57013827b14a958e8e0fcc63ebeb6398834bd8104bfd3518ffbe9f18b",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/manifest_63d92b35e08c4b36e6f985b776045325ad47be6d416cde488c300d3e920828a0.claim.json"
+    },
+    "live_claims/manifest_c2b549e16ccd393a6c7829c988bddf25a41dc0cf37a0a8ce4530925aaa317621.claim.json": {
+      "size": 591,
+      "sha256": "2978df26a225c2839ce00285c83b89d40ca36f9532490f896fb2f4800f69c725",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/manifest_c2b549e16ccd393a6c7829c988bddf25a41dc0cf37a0a8ce4530925aaa317621.claim.json"
+    },
+    "live_claims/ref_90aa8c4c061f98c684d87348f9387c72f611ef8576522bca2c13a3b6d555097d.claim.json": {
+      "size": 589,
+      "sha256": "a3459ee9abf3cf47791410e20f29817db5b645582c671ee2cc745677d527fa92",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/ref_90aa8c4c061f98c684d87348f9387c72f611ef8576522bca2c13a3b6d555097d.claim.json"
+    },
+    "live_claims/ref_924c512b493636460f1a2dd5d5ffe5444e8f9e5af7d6c05895eee2e8633e358d.claim.json": {
+      "size": 593,
+      "sha256": "ecf1fdd57013827b14a958e8e0fcc63ebeb6398834bd8104bfd3518ffbe9f18b",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/ref_924c512b493636460f1a2dd5d5ffe5444e8f9e5af7d6c05895eee2e8633e358d.claim.json"
+    },
+    "live_claims/ref_ab0ca111a07a2b9fcf4cc1455ed93b77cd6a7980e8eb9e0707c03c378a626e84.claim.json": {
+      "size": 591,
+      "sha256": "2978df26a225c2839ce00285c83b89d40ca36f9532490f896fb2f4800f69c725",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_claims/ref_ab0ca111a07a2b9fcf4cc1455ed93b77cd6a7980e8eb9e0707c03c378a626e84.claim.json"
+    },
+    "live_runs/wpb1-0928c33cfee0-c2b549e16ccd/journal.ndjson": {
+      "size": 17539,
+      "sha256": "777807a13d04e2f881a01fb7513d9a769869e1cb57a11c557fbd4f0fdc501289",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-0928c33cfee0-c2b549e16ccd/journal.ndjson"
+    },
+    "live_runs/wpb1-0928c33cfee0-c2b549e16ccd/report.json": {
+      "size": 36223,
+      "sha256": "2d0cd563c8131955feeed3702cb43447f411d1e2ecfd8f925d160563cbacf878",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-0928c33cfee0-c2b549e16ccd/report.json"
+    },
+    "live_runs/wpb1-0928c33cfee0-c2b549e16ccd/screenshots/01_sub1_filtered_local_miss.png": {
+      "size": 219446,
+      "sha256": "bf2913d7c1ba1490fe65cea28a814dbb7078481fea98f2bce25ef72ab281c0ab",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-0928c33cfee0-c2b549e16ccd/screenshots/01_sub1_filtered_local_miss.png"
+    },
+    "live_runs/wpb1-8ffad49e4f53-3440d94e7d35/journal.ndjson": {
+      "size": 5948,
+      "sha256": "abfa05fad452c4512c2c3c04f0131d37b45925d217921e7de5c9521086e12905",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-8ffad49e4f53-3440d94e7d35/journal.ndjson"
+    },
+    "live_runs/wpb1-8ffad49e4f53-3440d94e7d35/report.json": {
+      "size": 16727,
+      "sha256": "a44980b58cdc83598cdceb7662aa52ee8e40c48420524f4f36c74d7f754859b0",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-8ffad49e4f53-3440d94e7d35/report.json"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/journal.ndjson": {
+      "size": 33145,
+      "sha256": "d6a59d8599e99d5073a7052f6884eebd4c7fa6e18586ede4525f342cbd1cfdc0",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/journal.ndjson"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/report.json": {
+      "size": 97116,
+      "sha256": "c09c50959739972aac183e5d3367ca09571de515ff5f33efcc16290b2ecaddf2",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/report.json"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/01_sub1_filtered_local_miss.png": {
+      "size": 218058,
+      "sha256": "5a9fb27e859dd462e96743d767977a17c767b2e1b2492e68caee4525e9dae77b",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/01_sub1_filtered_local_miss.png"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/02_sub2_cross_doc_miss.png": {
+      "size": 257641,
+      "sha256": "2135fe816487528f9cb811643c5819b1c6354eb6c8d279e485e429c2ef87cbf2",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/02_sub2_cross_doc_miss.png"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/03_sub3_same_session_hit.png": {
+      "size": 215664,
+      "sha256": "6b1034ef0807417a3d7e744a42a4556962a71c189e09538117e151b6275b0db9",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/03_sub3_same_session_hit.png"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/04_sub4_session_b_miss.png": {
+      "size": 217844,
+      "sha256": "82585a478a7751552c44fc691acb190d6af4e5819e940f64d93d897484da171b",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/04_sub4_session_b_miss.png"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/05_sub5_session_b_hit.png": {
+      "size": 201570,
+      "sha256": "0052202fd2349d3224bf8f30ed9d6066d929f7da1f5f007b6d58adf9b2b89b8e",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/05_sub5_session_b_hit.png"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/07_sub7_browser_cancelled.png": {
+      "size": 202089,
+      "sha256": "70d4eba97a8d90911fccacd56bc3e10bd4d4eb1ac2d85288eb52e2777927f856",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/07_sub7_browser_cancelled.png"
+    },
+    "live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/08_sub8_post_cancel_recovery.png": {
+      "size": 267340,
+      "sha256": "68dd501f10473b32cbf83cd3e2f5a9eeeb57f6dcfcc142617d8887c9f366e6be",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/live_runs/wpb1-ee7f3c8848cd-63d92b35e08c/screenshots/08_sub8_post_cancel_recovery.png"
+    }
+  },
+  "supplemental_zero_paid_artifacts": {
+    "supplemental_zero_paid/PROVENANCE.json": {
+      "size": 5143,
+      "sha256": "d5eb50210b80a4f0b21792b656080ca76e6f4681cfbeb8616404d7a92bf813d1",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/PROVENANCE.json"
+    },
+    "supplemental_zero_paid/bge_ab_experiment.py": {
+      "size": 8112,
+      "sha256": "98e11482ff8cd45f29d3a39e94938ac5678dadd76cc1663ced81b02a08e28372",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/bge_ab_experiment.py"
+    },
+    "supplemental_zero_paid/bge_ab_results.json": {
+      "size": 87134,
+      "sha256": "3ed9ec533bc4786842179600827380170fcc67d3b657781ae3e92cac9051c40f",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/bge_ab_results.json"
+    },
+    "supplemental_zero_paid/wpb0_prep_evidence.json": {
+      "size": 2703,
+      "sha256": "926c9aa1332abd5da0f228945e0dcc8c0ae84e1e7c3bc8f1c9fa0a136a2b34a7",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/wpb0_prep_evidence.json"
+    },
+    "supplemental_zero_paid/wpb1_diagnostic.json": {
+      "size": 363509,
+      "sha256": "4643451ccd85e4bdd248997e0b56e9acf7ab949078080085ce7ed64d9c086a17",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/wpb1_diagnostic.json"
+    },
+    "supplemental_zero_paid/wpb1_zero_paid_chromium.json": {
+      "size": 24435,
+      "sha256": "8760f04950e33b15f2180e877a4b071341c856d9ad4abab0e4c73a34dc548051",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/wpb1_zero_paid_chromium.json"
+    },
+    "supplemental_zero_paid/zero_paid_shots/Sub-1.png": {
+      "size": 209469,
+      "sha256": "b5d0ed5d529363faa9002443a923b57e52ae43c079565661a9c05f1a8ca4c687",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/zero_paid_shots/Sub-1.png"
+    },
+    "supplemental_zero_paid/zero_paid_shots/Sub-2.png": {
+      "size": 241687,
+      "sha256": "5beecb65eb480c98b4b97303dc4122e9d227a5770eda346696f62db1741e345b",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/zero_paid_shots/Sub-2.png"
+    },
+    "supplemental_zero_paid/zero_paid_shots/Sub-3.png": {
+      "size": 209568,
+      "sha256": "551356c8142785f701957df9b00545f27f5043b41facabfcf64938bd3108c3cd",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/zero_paid_shots/Sub-3.png"
+    },
+    "supplemental_zero_paid/zero_paid_shots/Sub-4.png": {
+      "size": 208399,
+      "sha256": "0fbbbd8013d3a4edf4a20251f927c6e30aa69f7ca5f691475a28fcbd91bbfa0b",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/zero_paid_shots/Sub-4.png"
+    },
+    "supplemental_zero_paid/zero_paid_shots/Sub-5.png": {
+      "size": 193734,
+      "sha256": "9a8b693a81eb6d59a931e0723cd80fc41d5ec45a1af1ee9fc60b71572421749c",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/zero_paid_shots/Sub-5.png"
+    },
+    "supplemental_zero_paid/zero_paid_shots/Sub-7.png": {
+      "size": 200225,
+      "sha256": "ef0f3f333102396ea205c6287bf588b88955191a962f16e5c5fd757a6754953d",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/zero_paid_shots/Sub-7.png"
+    },
+    "supplemental_zero_paid/zero_paid_shots/Sub-8.png": {
+      "size": 256292,
+      "sha256": "28b5d65f10bef447ab4b47324b8d7578049c670919a2781fc79c4310f2147c47",
+      "host_path": "/home/melon/.local/state/atlasrag/stage12_wpb1/supplemental_zero_paid/zero_paid_shots/Sub-8.png"
+    }
+  }
+}

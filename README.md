@@ -5,60 +5,103 @@ incrementally through independently verified implementation stages.
 
 The authoritative design is
 [`docs/architecture/AtlasRAG_Complete_Final_Architecture_Design_Manual.md`](docs/architecture/AtlasRAG_Complete_Final_Architecture_Design_Manual.md),
-as amended for Part IV (Web Application & Inbound MCP Server) by
-[`docs/architecture/ADR-001-part-iv-web-mcp-architecture.md`](docs/architecture/ADR-001-part-iv-web-mcp-architecture.md).
+as amended by:
+- [`docs/architecture/ADR-001-part-iv-web-mcp-architecture.md`](docs/architecture/ADR-001-part-iv-web-mcp-architecture.md) (`One RAG Engine, One Runtime Owner`)
+- [`docs/architecture/ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md`](docs/architecture/ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md) (Web Demo vs. MCP milestone separation)
+- [`docs/architecture/ADR-003-stage-12-local-first-delivery-and-mcp-boundary.md`](docs/architecture/ADR-003-stage-12-local-first-delivery-and-mcp-boundary.md) (Stage 12 `local-first-7` delivery scope & strictly local-knowledge-only Stage 13 external MCP boundary)
 
-**Accepted `main` baseline: `833d1150d3cc508971f2dc92b6d625718be2fe78` (`PR #11` MERGED)**
+**Accepted `main` baseline prior to Stage 12 PR: `d2b7e8cb6f0edd3cff032f1cca599773a5d4ed84` (`PR #13` MERGED)**
 
-**Status: Stage 10 (`Application Runtime Foundation`) is `COMPLETE / ACCEPTED / MERGED`; Part IV architecture amended on `docs/part-iv-web-mcp-architecture` for the Dual-Entrypoint Roadmap (`Stage 11: Shared Application Server` `NOT_STARTED`, `Stage 12: Web Application`, `Stage 13: MCP Server`, `Stage 14: Deployment and Final Validation`)**
+**Status: Stage 12 (`Web Demo and Existing RAG Acceptance`) is `ACCEPTED` under the Owner-approved amended `local-first-7` scope (`7693b72d...`; `Sub-6` live SearXNG deferred per `ADR-003`; Stage 13 MCP delegated to an external service provider; Stage 14 deferred).**
 
-Stage 9 adds an external benchmark harness under `benchmarks/`, with frozen
-dataset snapshot validation, modality-filtered Open RAGBench metadata, corpus
-profiles, deterministic retrieval metrics, gold-evidence alignment, run
-manifests/validity, and static isolation checks. Formal FULL_CORPUS acceptance is
-blocked by the verified 396/604 document-profile conflict and resource limits;
-no benchmark quality/latency score is claimed.
+## Project Delivery & Stage Records
 
-The Stage 10 report is
-[`docs/stages/stage-10-part-iv-application-runtime.md`](docs/stages/stage-10-part-iv-application-runtime.md),
-with Stage 10-A offline completion in
-[`docs/stages/stage-10a-completion.md`](docs/stages/stage-10a-completion.md),
-acceptance matrix in
-[`docs/stages/stage-10-acceptance.md`](docs/stages/stage-10-acceptance.md),
-and Stage 10-B handoff in
-[`docs/stages/stage-10b-handoff.md`](docs/stages/stage-10b-handoff.md).
-Stage 9 is closed under its amended acceptance scope (`12/12` preserved raw
-artifacts verified); Stage 10 (`Application Runtime Foundation`) is `COMPLETE /
-ACCEPTED / MERGED` (`833d1150d3cc508971f2dc92b6d625718be2fe78`, `PR #11` merged,
-`23/23` requirements, `6/6` findings, `10/10` gaps closed within approved scope,
-`10/10` post-merge CI/Integration jobs PASS — see
-[`docs/stages/stage-10-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-10-closeout/CLOSEOUT_REPORT.md)
-and [`docs/stages/stage-10-closeout/ACCEPTANCE_AUDIT.md`](docs/stages/stage-10-closeout/ACCEPTANCE_AUDIT.md)).
-The revised owner-approved Part IV architecture
-([`docs/architecture/ADR-001-part-iv-web-mcp-architecture.md`](docs/architecture/ADR-001-part-iv-web-mcp-architecture.md))
-allocates `Stage 11` (**Shared Application Server**, `NOT_STARTED`), `Stage 12`
-(**Web Application**), `Stage 13` (**MCP Server**), and `Stage 14`
-(**Deployment and Final Validation**).
+- **Stage 12 Closeout & Evidence:**
+  - [`docs/stages/stage-12-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-12-closeout/CLOSEOUT_REPORT.md)
+  - [`docs/stages/stage-12-closeout/ACCEPTANCE_AUDIT.md`](docs/stages/stage-12-closeout/ACCEPTANCE_AUDIT.md)
+  - [`docs/stages/stage-12-closeout/WP_B1_AMENDED_ACCEPTANCE_AUDIT.md`](docs/stages/stage-12-closeout/WP_B1_AMENDED_ACCEPTANCE_AUDIT.md)
+  - [`docs/stages/stage-12-closeout/EXPERIMENTAL_EVIDENCE_SUMMARY.md`](docs/stages/stage-12-closeout/EXPERIMENTAL_EVIDENCE_SUMMARY.md)
+  - [`docs/stages/stage-12-closeout/evidence_integrity.json`](docs/stages/stage-12-closeout/evidence_integrity.json)
+- **Stage 11 (`COMPLETE / ACCEPTED / MERGED`):**
+  [`docs/stages/stage-11-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-11-closeout/CLOSEOUT_REPORT.md),
+  [`docs/stages/stage-11-closeout/ACCEPTANCE_AUDIT.md`](docs/stages/stage-11-closeout/ACCEPTANCE_AUDIT.md)
+- **Stage 10 (`COMPLETE / ACCEPTED / MERGED`):**
+  [`docs/stages/stage-10-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-10-closeout/CLOSEOUT_REPORT.md),
+  [`docs/stages/stage-10-closeout/ACCEPTANCE_AUDIT.md`](docs/stages/stage-10-closeout/ACCEPTANCE_AUDIT.md)
+- **Stage 9 (`PASS_UNDER_AMENDED_ACCEPTANCE_SCOPE`, `12/12` preserved raw artifacts):**
+  [`docs/stages/stage-09-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-09-closeout/CLOSEOUT_REPORT.md),
+  [`docs/stages/stage-09-closeout/OWNER_ACCEPTANCE_DECISION.md`](docs/stages/stage-09-closeout/OWNER_ACCEPTANCE_DECISION.md)
 
-## Setup
+## Quickstart: Running the Local Web Demo
 
-Python 3.11 and [uv](https://docs.astral.sh/uv/) are required.
+For full step-by-step setup, model staging, `RuntimeConfig` (`representation-v2`) templates, secure API key injection, sync/recovery workflows, and hardware notes, see **[`docs/web-demo-launch.md`](docs/web-demo-launch.md)**.
+
+### 1. Environment & Dependencies
+
+Requires Linux or Windows WSL2 Ubuntu (`x86_64`), Python `3.11`, [`uv`](https://docs.astral.sh/uv/), Docker Compose v2, and an NVIDIA CUDA 12.6 GPU (`8 GiB+` VRAM; `16 GiB+` system/WSL2 RAM recommended):
+
+```bash
+# Core + local CUDA Qwen/BGE embedding & reranker stack
+uv sync --frozen --group indexing-embedding
+
+# Optional parser groups if ingesting DOCX/XLSX or PDF files
+uv sync --frozen --group indexing-embedding --group parsing-docling --group parsing-mineru
+```
+
+### 2. Infrastructure & Pre-Staged Offline Models
+
+```bash
+cp deploy/local/.env.example deploy/local/.env
+chmod 600 deploy/local/.env
+# Edit deploy/local/.env to replace POSTGRES_PASSWORD, MINIO_ROOT_USER, MINIO_ROOT_PASSWORD, and SEARXNG_SECRET
+
+make infra-up
+make infra-wait
+make migrate
+```
+
+Pre-download the pinned local HuggingFace revisions once (`ApplicationComposition.start()` runs with `allow_download=False`):
+
+```bash
+uv run --frozen --group indexing-embedding python -c '
+from huggingface_hub import snapshot_download
+from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION, _ASSETS
+from atlasrag.providers.reranker.bge import BGE_RERANKER_ASSETS, BGE_RERANKER_MODEL_ID, BGE_RERANKER_REVISION
+
+snapshot_download(repo_id=QWEN_MODEL_ID, revision=QWEN_REVISION, allow_patterns=_ASSETS)
+snapshot_download(repo_id=BGE_RERANKER_MODEL_ID, revision=BGE_RERANKER_REVISION, allow_patterns=BGE_RERANKER_ASSETS)
+'
+```
+
+### 3. Launch, Sync, Query, & Shutdown
+
+Supply a local `RuntimeConfig` JSON file outside Git with `"representation_version": "representation-v2"` under `"part_i"` (see [`docs/web-demo-launch.md`](docs/web-demo-launch.md) for the complete schema and `ATLASRAG_CONFIG_JSON` secret injection):
+
+```bash
+# Terminal 1: start the loopback application server + same-origin Web Demo
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 LANGSMITH_TRACING=false \
+uv run --frozen --group indexing-embedding atlasrag serve \
+  --config /path/to/atlasrag-runtime.json \
+  --host 127.0.0.1 \
+  --port 8000
+
+# Terminal 2: verify health, sync knowledge directory, query via CLI, and shut down cleanly
+uv run --frozen atlasrag health --ready
+uv run --frozen atlasrag status --refresh
+uv run --frozen atlasrag sync
+uv run --frozen atlasrag ask --stream "Summarize the telemetry port configuration."
+# Open http://127.0.0.1:8000/ in your browser for the Web Demo UI
+
+# Graceful shutdown (verifies CLEAN_SHUTDOWN receipt)
+uv run --frozen atlasrag stop
+```
+
+## Setup (Offline Development & Verification)
+
+CPU-only offline verification uses the locked default environment without GPU or parser SDKs:
 
 ```bash
 uv sync --frozen
-```
-
-The default environment deliberately excludes parser SDKs and models. Install
-the complete parser runtime explicitly when both real parser paths are needed:
-
-```bash
-uv sync --frozen --group parsing-docling --group parsing-mineru
-```
-
-The real Stage 4 Qwen smoke additionally needs the nondefault embedding group:
-
-```bash
-uv sync --frozen --group indexing-embedding
 ```
 
 ## Validation
@@ -67,127 +110,21 @@ uv sync --frozen --group indexing-embedding
 make verify
 ```
 
-`make verify` is secret-free, CPU-only, and service-free. To run the explicit
-Stage 2 integration gate, copy `deploy/local/.env.example` to the ignored
-`deploy/local/.env`, replace its local-only placeholders, and run:
+`make verify` is secret-free, CPU-only, and service-free (`ruff format --check .`, `ruff check .`, `mypy src/atlasrag scripts tests`, `scripts/check_import_boundaries.py`, `scripts/check_forbidden_tracked_files.py`, and offline `pytest`).
 
-```bash
-make stage2-verify
-```
+### Stage Verification Targets
 
-Stage 3 provides four separately scoped commands:
-
-```bash
-make test-stage3
-make test-stage3-integration
-make stage3-verify
-make stage3-parser-smoke
-```
-
-- `make test-stage3` runs the focused offline Stage 3 suite with the default
-  locked environment.
-- `make test-stage3-integration` starts PostgreSQL only and runs real candidate
-  transactions plus real Docling DOCX/XLSX fixtures. Its local cleanup stops
-  containers without deleting named volumes.
-- `make stage3-verify` composes ordinary offline verification, the focused
-  Stage 3 suite, and the PostgreSQL/Docling integration gate. It does not run
-  MinerU.
-- `make stage3-parser-smoke` is the separate mandatory local gate for
-  `simple.pdf -> real MinerU flash -> DocumentContainer`; it may initialize or
-  download MinerU runtime assets and is intentionally absent from ordinary CI.
-
-Stage 4 provides four separately scoped commands:
-
-```bash
-make test-stage4
-make test-stage4-integration
-make stage4-verify
-make stage4-model-smoke
-```
-
-- `make test-stage4` runs the focused offline Stage 4 suite with the default
-  locked environment and fake embedding.
-- `make test-stage4-integration` starts PostgreSQL, etcd, MinIO, and Milvus and
-  runs the 36-test real-storage gate with deterministic fake embedding.
-- `make stage4-verify` composes ordinary offline verification, the focused
-  Stage 4 suite, and the real PostgreSQL/Milvus gate. It never downloads model
-  weights.
-- `make stage4-model-smoke` is the separate real CUDA gate for the pinned local
-  Qwen model, canonical whitespace, ordering, finiteness, and normalization.
-  It uses the nondefault embedding group and is intentionally absent from
-  ordinary CI.
-
-Stage 5 provides three separately scoped commands:
-
-```bash
-make test-stage5
-make test-stage5-integration
-make stage5-verify
-```
-
-- `make test-stage5` runs the focused offline Stage 5 suite.
-- `make test-stage5-integration` starts PostgreSQL, etcd, MinIO, and Milvus and
-  runs the real sync/recovery/global-safety gate with deterministic fake
-  embedding.
-- `make stage5-verify` composes ordinary offline verification, the focused
-  Stage 5 suite, and the real PostgreSQL/Milvus gate.
-
-Stage 6 provides four separately scoped commands:
-
-```bash
-make test-stage6
-make test-stage6-integration
-make stage6-verify
-make stage6-model-smoke
-```
-
-- `make test-stage6` runs the focused offline Stage 6 suite.
-- `make test-stage6-integration` starts PostgreSQL, etcd, MinIO, and Milvus and
-  runs the real local-evidence gate with deterministic fake embedding/reranker.
-- `make stage6-verify` composes ordinary offline verification, the focused
-  Stage 6 suite, and the real PostgreSQL/Milvus gate.
-- `make stage6-model-smoke` is the separate CUDA gate for real Qwen query
-  embedding and the real `BAAI/bge-reranker-v2-m3` baseline; it is intentionally
-  absent from ordinary CI.
-
-Stage 7 provides:
-
-```bash
-make test-stage7
-make test-stage7-integration
-make stage7-verify
-make stage7-provider-smoke
-```
-
-`make test-stage7` is offline; `make test-stage7-integration` runs real local
-HTTP transport contracts without Docker or external services;
-`make stage7-verify` composes both; `make stage7-provider-smoke` is the explicit
-live SearXNG/DeepSeek check and requires external credentials/network.
-
-Stage 8 provides:
-
-```bash
-make test-stage8
-make test-stage8-integration
-make stage8-verify
-make stage8-provider-smoke
-```
-
-Stage 10 provides:
-
-```bash
-make test-stage10
-make test-stage10-integration
-make stage10-verify
-```
-
-`make test-stage10` is offline and deterministic (`352` Stage 10 tests covering
-`A-R1`–`A-R6` and Stage 10-C2/C2-R1 regressions); `make test-stage10-integration`
-runs the `12` Stage 10-B real isolated PostgreSQL/Milvus/Redis tests via
-`scripts/stage10_verify.sh --integration-only`; `make stage10-verify` runs
-offline verification followed by real isolated Stage 10-B integration; Stage 10
-(`PR #11`) is independently accepted and merged into `main`
-(`833d1150d3cc508971f2dc92b6d625718be2fe78`).
+- **Stage 2:** `make stage2-verify` (copy `deploy/local/.env.example` to `deploy/local/.env` first)
+- **Stage 3:** `make test-stage3`, `make test-stage3-integration`, `make stage3-verify`, `make stage3-parser-smoke`
+- **Stage 4:** `make test-stage4`, `make test-stage4-integration`, `make stage4-verify`, `make stage4-model-smoke`
+- **Stage 5:** `make test-stage5`, `make test-stage5-integration`, `make stage5-verify`
+- **Stage 6:** `make test-stage6`, `make test-stage6-integration`, `make stage6-verify`, `make stage6-model-smoke`
+- **Stage 7:** `make test-stage7`, `make test-stage7-integration`, `make stage7-verify`, `make stage7-provider-smoke`
+- **Stage 8:** `make test-stage8`, `make test-stage8-integration`, `make stage8-verify`, `make stage8-provider-smoke`
+- **Stage 9:** `make test-stage9`, `make stage9-verify`
+- **Stage 10:** `make test-stage10`, `make test-stage10-integration`, `make stage10-verify`
+- **Stage 11:** `make test-stage11`, `make test-stage11-integration`, `make stage11-verify`
+- **Stage 12:** `make test-stage12-js`, `make test-stage12`, `make test-stage12-browser`, `make test-stage12-integration`, `make stage12-verify`
 
 Ordinary `make verify` remains network-free, Docker-free, parser-SDK-free,
 model-free, and independent of PostgreSQL, Redis, Milvus, and SearXNG.
