@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="860" viewBox="0 0 1440 860">
+  <defs>
+    <style>
+      text { font-family: 'Microsoft YaHei', 'Noto Sans SC', 'PingFang SC', 'Segoe UI', 'DejaVu Sans', sans-serif; }
+      .mono { font-family: 'Cascadia Code', 'Consolas', 'DejaVu Sans Mono', monospace; }
+    </style>
+    <filter id="shadow" x="-3%" y="-3%" width="106%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b91c1c"/>
+    </marker>
+  </defs>
+  <rect width="1440" height="860" fill="#f8fafc"/>
+  <rect x="0" y="0" width="1440" height="74" fill="#0f172a"/>
+  <text x="36" y="34" fill="#ffffff" font-size="20" font-weight="700">03 · RAG 检索、重排、充分性路由与回答生成全流程</text>
+  <text x="36" y="57" fill="#cbd5e1" font-size="12.5">Verified Part II Query Lifecycle: Exact Redis Cache · Hybrid Milvus Search · RRF · CUDA BGE · Sufficiency Gate · Corrective Routing</text>
+  <rect x="1232" y="22" width="172" height="28" rx="14" fill="#0f766e"/><text x="1318.0" y="40" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">Part II Query Flow</text>
+
+<rect x="36" y="94" width="1368" height="720" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.6"/><text x="52" y="118" fill="#0f172a" font-size="13.5" font-weight="700">LangGraph retrieval_graph -&gt; RagCoreSubgraph -&gt; AnswerSubgraph 执行流</text>
+<rect x="76" y="128" width="310" height="92" rx="9" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 85 128 H 377 A 9 9 0 0 1 386 137 V 158 H 76 V 137 A 9 9 0 0 1 85 128 Z" fill="#1d4ed8"/>
+  <text x="231.0" y="148" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">1. 查询接入 (UserTurnRequest)</text>
+  <text x="231.0" y="176" text-anchor="middle" fill="#334155" font-size="11.5">session_id (web_* / cli_*) · 原始 query</text>
+  <text x="231.0" y="193" text-anchor="middle" fill="#334155" font-size="11.5">闭集 QueryFilters: file_name / source_type / sheet_name</text>
+  <text x="231.0" y="210" text-anchor="middle" fill="#334155" font-size="11.5">SSE 推送: 1. ACCEPTED</text>
+<rect x="430" y="128" width="450" height="92" rx="9" fill="#ffffff" stroke="#b91c1c" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 439 128 H 871 A 9 9 0 0 1 880 137 V 158 H 430 V 137 A 9 9 0 0 1 439 128 Z" fill="#b91c1c"/>
+  <text x="655.0" y="148" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">2. Session Query Cache 精确查表</text>
+  <text x="655.0" y="176" text-anchor="middle" fill="#334155" font-size="11.5">Key: atlasrag:query:{session_id}:{runtime_fp}:{req_hash}</text>
+  <text x="655.0" y="193" text-anchor="middle" fill="#334155" font-size="11.5">校验 CacheFreshnessBarrier=TRUSTED &amp; Fence 一致性</text>
+  <text x="655.0" y="210" text-anchor="middle" fill="#334155" font-size="11.5">HIT (~5-7ms): 跳过检索生成，直接返回 (0 LLM)</text>
+<rect x="930" y="128" width="434" height="92" rx="9" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 939 128 H 1355 A 9 9 0 0 1 1364 137 V 158 H 930 V 137 A 9 9 0 0 1 939 128 Z" fill="#334155"/>
+  <text x="1147.0" y="148" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">3. Query Construction (DeepSeek)</text>
+  <text x="1147.0" y="176" text-anchor="middle" fill="#334155" font-size="11.5">Cache MISS/BYPASS 进入 RagCoreSubgraph</text>
+  <text x="1147.0" y="193" text-anchor="middle" fill="#334155" font-size="11.5">保留原始语义 + 可选 query rewrite</text>
+  <text x="1147.0" y="210" text-anchor="middle" fill="#334155" font-size="11.5">SSE: 进入局部检索准备 (受预算与信号量约束)</text>
+<rect x="76" y="266" width="290" height="124" rx="9" fill="#ffffff" stroke="#0284c7" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 85 266 H 357 A 9 9 0 0 1 366 275 V 296 H 76 V 275 A 9 9 0 0 1 85 266 Z" fill="#0369a1"/>
+  <text x="221.0" y="286" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">4. Scope &amp; Filter 编译</text>
+  <text x="221.0" y="314" text-anchor="middle" fill="#334155" font-size="11.5">PublishedRevisionSnapshotService</text>
+  <text x="221.0" y="331" text-anchor="middle" fill="#334155" font-size="11.5">读取已发布 (doc_id, rev_id) 集合</text>
+  <text x="221.0" y="348" text-anchor="middle" fill="#334155" font-size="11.5">RetrievalFilterCompiler:</text>
+  <text x="221.0" y="365" text-anchor="middle" fill="#334155" font-size="11.5">仅检索 TEXT_CHILD 与 TABLE</text>
+  <text x="221.0" y="382" text-anchor="middle" fill="#334155" font-size="11.5">安全转义 Milvus 标量/JSON 表达式</text>
+<rect x="400" y="266" width="305" height="124" rx="9" fill="#ffffff" stroke="#0284c7" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 409 266 H 696 A 9 9 0 0 1 705 275 V 296 H 400 V 275 A 9 9 0 0 1 409 266 Z" fill="#0369a1"/>
+  <text x="552.5" y="286" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">5. 双路召回 &amp; RRF 融合</text>
+  <text x="552.5" y="314" text-anchor="middle" fill="#334155" font-size="11.5">Milvus Dense HNSW (Top-20)</text>
+  <text x="552.5" y="331" text-anchor="middle" fill="#334155" font-size="11.5">+ Milvus Sparse BM25 (Top-20)</text>
+  <text x="552.5" y="348" text-anchor="middle" fill="#334155" font-size="11.5">Reciprocal Rank Fusion (rrf_k=60)</text>
+  <text x="552.5" y="365" text-anchor="middle" fill="#334155" font-size="11.5">SSE: 2.DENSE -&gt; 3.BM25 -&gt; 4.FUSION</text>
+  <text x="552.5" y="382" text-anchor="middle" fill="#334155" font-size="11.5">minimum_rrf_score = 0.03</text>
+<rect x="740" y="266" width="294" height="124" rx="9" fill="#ffffff" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 749 266 H 1025 A 9 9 0 0 1 1034 275 V 296 H 740 V 275 A 9 9 0 0 1 749 266 Z" fill="#0f766e"/>
+  <text x="887.0" y="286" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">6. 交叉重排与父上下文恢复</text>
+  <text x="887.0" y="314" text-anchor="middle" fill="#334155" font-size="11.5">BAAI/bge-reranker-v2-m3 (cuda:0)</text>
+  <text x="887.0" y="331" text-anchor="middle" fill="#334155" font-size="11.5">Top-20 -&gt; Top-5 (max_evidence=5)</text>
+  <text x="887.0" y="348" text-anchor="middle" fill="#334155" font-size="11.5">ParentContextService (Redis Cache):</text>
+  <text x="887.0" y="365" text-anchor="middle" fill="#334155" font-size="11.5">  TEXT_CHILD -&gt; 恢复 TEXT_PARENT</text>
+  <text x="887.0" y="382" text-anchor="middle" fill="#334155" font-size="11.5">  TABLE -&gt; 保留 SourceAnchor</text>
+<rect x="1068" y="266" width="296" height="124" rx="9" fill="#ffffff" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 1077 266 H 1355 A 9 9 0 0 1 1364 275 V 296 H 1068 V 275 A 9 9 0 0 1 1077 266 Z" fill="#0f766e"/>
+  <text x="1216.0" y="286" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">7. 确定性充分性判定</text>
+  <text x="1216.0" y="314" text-anchor="middle" fill="#334155" font-size="11.5">DeterministicSufficiencyProfile:</text>
+  <text x="1216.0" y="331" text-anchor="middle" fill="#334155" font-size="11.5">· top_score &gt;= 0.50 -&gt; SUFFICIENT</text>
+  <text x="1216.0" y="348" text-anchor="middle" fill="#334155" font-size="11.5">· 0.20 &lt;= score &lt; 0.50 -&gt; AMBIGUOUS</text>
+  <text x="1216.0" y="365" text-anchor="middle" fill="#334155" font-size="11.5">· &lt; 0.20 -&gt; INSUFFICIENT</text>
+  <text x="1216.0" y="382" text-anchor="middle" fill="#334155" font-size="11.5">SSE: 5.RERANKER -&gt; 7.SUFFICIENCY</text>
+<rect x="76" y="456" width="354" height="128" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 85 456 H 421 A 9 9 0 0 1 430 465 V 486 H 76 V 465 A 9 9 0 0 1 85 456 Z" fill="#b45309"/>
+  <text x="253.0" y="476" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">8A. Corrective Routing 路由决策</text>
+  <text x="253.0" y="504" text-anchor="middle" fill="#334155" font-size="11.5">SUFFICIENT -&gt; 转入 ANSWER 生成</text>
+  <text x="253.0" y="521" text-anchor="middle" fill="#334155" font-size="11.5">AMBIGUOUS / INSUFFICIENT (重试预算内):</text>
+  <text x="253.0" y="538" text-anchor="middle" fill="#334155" font-size="11.5">  触发语义查询改写重试 (Semantic Retry)</text>
+  <text x="253.0" y="555" text-anchor="middle" fill="#334155" font-size="11.5">本地耗尽 -&gt; 路由 WEB 分支:</text>
+  <text x="253.0" y="572" text-anchor="middle" fill="#334155" font-size="11.5">  Stage 12 Live 延期 | MCP 严禁外网回退</text>
+<rect x="468" y="456" width="434" height="128" rx="9" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 477 456 H 893 A 9 9 0 0 1 902 465 V 486 H 468 V 465 A 9 9 0 0 1 477 456 Z" fill="#334155"/>
+  <text x="685.0" y="476" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">8B. AnswerSubgraph &amp; CitationResolver</text>
+  <text x="685.0" y="504" text-anchor="middle" fill="#334155" font-size="11.5">DeepSeek (deepseek-flash, JSON Mode)</text>
+  <text x="685.0" y="521" text-anchor="middle" fill="#334155" font-size="11.5">生成回答并绑定已验证证据 ID</text>
+  <text x="685.0" y="538" text-anchor="middle" fill="#334155" font-size="11.5">CitationResolver 生成唯一 [L*] / [W*]:</text>
+  <text x="685.0" y="555" text-anchor="middle" fill="#334155" font-size="11.5">  TEXT_PARENT 允许 source_anchor=null</text>
+  <text x="685.0" y="572" text-anchor="middle" fill="#334155" font-size="11.5">SSE: 8.ROUTING -&gt; 9.ANSWER</text>
+<rect x="940" y="456" width="424" height="128" rx="9" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 949 456 H 1355 A 9 9 0 0 1 1364 465 V 486 H 940 V 465 A 9 9 0 0 1 949 456 Z" fill="#b91c1c"/>
+  <text x="1152.0" y="476" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">8C. 缓存写入门禁 (Strict Local-Only)</text>
+  <text x="1152.0" y="504" text-anchor="middle" fill="#334155" font-size="11.5">SessionQueryCache.store(...) 条件:</text>
+  <text x="1152.0" y="521" text-anchor="middle" fill="#334155" font-size="11.5">  1) execution_facts.web_invoked == False</text>
+  <text x="1152.0" y="538" text-anchor="middle" fill="#334155" font-size="11.5">  2) 检索与生成未发生降级</text>
+  <text x="1152.0" y="555" text-anchor="middle" fill="#334155" font-size="11.5">  3) Fence Token 与激活态完全一致</text>
+  <text x="1152.0" y="572" text-anchor="middle" fill="#334155" font-size="11.5">Web/Degraded 结果强制保持不缓存</text>
+<rect x="76" y="650" width="1288" height="124" rx="9" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 85 650 H 1355 A 9 9 0 0 1 1364 659 V 680 H 76 V 659 A 9 9 0 0 1 85 650 Z" fill="#15803d"/>
+  <text x="720.0" y="670" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">9. 最终响应发布与前端安全渲染 (FinalResponse + SSE Final Event)</text>
+  <text x="720.0" y="698" text-anchor="middle" fill="#334155" font-size="11.5">· SSE 终态事件 10. FINAL: cache_status=HIT|MISS|BYPASSED elapsed=... ms，携带 Trace ID 与已校验 FinalResponse</text>
+  <text x="720.0" y="715" text-anchor="middle" fill="#334155" font-size="11.5">· Web 前端零 innerHTML 原生 DOM/textContent 渲染 Markdown 与独立引用卡片 [L1]..[Ln]（全面中和 XSS 与危险 URL scheme）</text>
+  <text x="720.0" y="732" text-anchor="middle" fill="#334155" font-size="11.5">· 客户端会话列表严格停留在浏览器内存（不写入后端对话历史或外部跟踪数据库）</text>
+<line x1="386" y1="174" x2="430" y2="174" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="880" y1="174" x2="930" y2="174" stroke="#b91c1c" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="883.0" y="156.0" width="44" height="17" rx="4" fill="#f8fafc" fill-opacity="0.92"/>
+  <text x="905.0" y="168.0" text-anchor="middle" fill="#b91c1c" font-size="11" font-weight="600">MISS</text>
+<path d="M 655 220 V 242 H 54 V 712 H 76" fill="none" stroke="#b91c1c" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+  <rect x="100.5" y="224" width="219" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="210" y="236" text-anchor="middle" fill="#b91c1c" font-size="11" font-weight="600">Cache HIT Fast-Path (~5-7 ms)</text>
+<path d="M 1147 220 V 244 H 221 V 266" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="666.5" y="226" width="107" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="720" y="238" text-anchor="middle" fill="#334155" font-size="11" font-weight="600">Query + Scope</text>
+<line x1="366" y1="328" x2="400" y2="328" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="705" y1="328" x2="740" y2="328" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="1034" y1="328" x2="1068" y2="328" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<path d="M 1216 390 V 426 H 253 V 456" fill="none" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+  <rect x="656.0" y="408" width="128" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="720" y="420" text-anchor="middle" fill="#b45309" font-size="11" font-weight="600">Evaluate Routing</text>
+<line x1="430" y1="520" x2="468" y2="520" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="420.0" y="502.0" width="58" height="17" rx="4" fill="#f8fafc" fill-opacity="0.92"/>
+  <text x="449.0" y="514.0" text-anchor="middle" fill="#15803d" font-size="11" font-weight="600">ANSWER</text>
+<path d="M 253 584 V 618 H 1384 V 174 H 1364" fill="none" stroke="#b45309" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-amber)"/>
+  <rect x="723.5" y="600" width="233" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="840" y="612" text-anchor="middle" fill="#b45309" font-size="11" font-weight="600">Semantic Retry (Outside Gutter)</text>
+<line x1="902" y1="520" x2="940" y2="520" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="871.0" y="502.0" width="100" height="17" rx="4" fill="#f8fafc" fill-opacity="0.92"/>
+  <text x="921.0" y="514.0" text-anchor="middle" fill="#334155" font-size="11" font-weight="600">Commit Check</text>
+<line x1="1152" y1="584" x2="1152" y2="650" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="36" y="836" fill="#64748b" font-size="11.5">Verified against retrieval_graph, RagCoreSubgraph, LocalEvidenceServices, DeterministicSufficiencyProfile, and SessionQueryCache.</text>
+</svg>

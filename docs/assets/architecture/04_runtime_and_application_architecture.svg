@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="780" viewBox="0 0 1440 780">
+  <defs>
+    <style>
+      text { font-family: 'Microsoft YaHei', 'Noto Sans SC', 'PingFang SC', 'Segoe UI', 'DejaVu Sans', sans-serif; }
+      .mono { font-family: 'Cascadia Code', 'Consolas', 'DejaVu Sans Mono', monospace; }
+    </style>
+    <filter id="shadow" x="-3%" y="-3%" width="106%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b91c1c"/>
+    </marker>
+  </defs>
+  <rect width="1440" height="780" fill="#f8fafc"/>
+  <rect x="0" y="0" width="1440" height="74" fill="#0f172a"/>
+  <text x="36" y="34" fill="#ffffff" font-size="20" font-weight="700">04 · 单进程应用运行时与服务控制架构</text>
+  <text x="36" y="57" fill="#cbd5e1" font-size="12.5">One RAG Engine, One Runtime Owner · RuntimeOwnershipLock · RuntimeGate · CacheFreshnessBarrier · ASGI Guards &amp; Clean Shutdown</text>
+  <rect x="1234" y="22" width="170" height="28" rx="14" fill="#0f766e"/><text x="1319.0" y="40" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">Runtime &amp; Server</text>
+
+<rect x="36" y="94" width="640" height="636" rx="12" fill="#f0fdf4" stroke="#86efac" stroke-width="1.6"/><text x="52" y="118" fill="#14532d" font-size="13.5" font-weight="700">应用运行时所有权与并发控制 (atlasrag/runtime/)</text>
+<rect x="706" y="94" width="698" height="636" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6"/><text x="722" y="118" fill="#1e3a8a" font-size="13.5" font-weight="700">本地 HTTP 应用服务与取消监管 (atlasrag/server/)</text>
+<rect x="62" y="134" width="588" height="98" rx="9" fill="#ffffff" stroke="#15803d" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 71 134 H 641 A 9 9 0 0 1 650 143 V 164 H 62 V 143 A 9 9 0 0 1 71 134 Z" fill="#15803d"/>
+  <text x="356.0" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">RuntimeOwnershipLock (机器级单部署独占锁)</text>
+  <text x="356.0" y="182" text-anchor="middle" fill="#334155" font-size="11.5">~/.local/state/atlasrag/runtime.lock (Linux FLOCK + /proc/&lt;pid&gt;/fdinfo 校验)</text>
+  <text x="356.0" y="199" text-anchor="middle" fill="#334155" font-size="11.5">阻止同主机多进程双持单库与本地 CUDA 模型，启动前写入 0o600 server.json / control.token</text>
+<rect x="62" y="254" width="588" height="114" rx="9" fill="#ffffff" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 71 254 H 641 A 9 9 0 0 1 650 263 V 284 H 62 V 263 A 9 9 0 0 1 71 254 Z" fill="#0f766e"/>
+  <text x="356.0" y="274" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">ApplicationComposition &amp; SharedResources</text>
+  <text x="356.0" y="302" text-anchor="middle" fill="#334155" font-size="11.5">单次启动加载离线 Qwen3 (cuda:0) + BGE-v2-m3 (cuda:0) + MinerU 封装</text>
+  <text x="356.0" y="319" text-anchor="middle" fill="#334155" font-size="11.5">ResourceGuard (gpu_concurrency 信号量) 串行/有界保护 GPU 推理防 OOM</text>
+  <text x="356.0" y="336" text-anchor="middle" fill="#334155" font-size="11.5">统一持有 PostgresPool · MilvusIndexProvider · RedisCacheProvider · httpx Clients</text>
+<rect x="62" y="390" width="588" height="128" rx="9" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 71 390 H 641 A 9 9 0 0 1 650 399 V 420 H 62 V 399 A 9 9 0 0 1 71 390 Z" fill="#334155"/>
+  <text x="356.0" y="410" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">ApplicationCoordinator &amp; RuntimeGate 状态机</text>
+  <text x="356.0" y="438" text-anchor="middle" fill="#334155" font-size="11.5">状态流转: STARTING -&gt; SERVING &lt;-&gt; MAINTENANCE / BLOCKED -&gt; SHUTTING_DOWN</text>
+  <text x="356.0" y="455" text-anchor="middle" fill="#334155" font-size="11.5">MaintenanceLease (sync / recover): 获取前阻塞新查询并等待 active_queries == 0 排空</text>
+  <text x="356.0" y="472" text-anchor="middle" fill="#334155" font-size="11.5">启动对账发现 pipeline_fingerprint 变更或源库异常时自动锁定 BLOCKED，禁止带病服务</text>
+<rect x="62" y="540" width="588" height="156" rx="9" fill="#ffffff" stroke="#0284c7" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 71 540 H 641 A 9 9 0 0 1 650 549 V 570 H 62 V 549 A 9 9 0 0 1 71 540 Z" fill="#0369a1"/>
+  <text x="356.0" y="560" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">CacheFreshnessBarrier &amp; InFlightTaskRegistry</text>
+  <text x="356.0" y="588" text-anchor="middle" fill="#334155" font-size="11.5">· CacheFreshnessBarrier: 依据 PG runtime_metadata 判定 TRUSTED vs BYPASSED</text>
+  <text x="356.0" y="605" text-anchor="middle" fill="#334155" font-size="11.5">· 失效窗口期内自动吊销与轮换 Redis QUERY_WRITE_FENCE_KEY，杜绝在飞写回脏数据</text>
+  <text x="356.0" y="622" text-anchor="middle" fill="#334155" font-size="11.5">· InFlightTaskRegistry: 跟踪每个激活查询任务直至连接清理和释放彻底 settled</text>
+<rect x="734" y="134" width="624" height="112" rx="9" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 743 134 H 1349 A 9 9 0 0 1 1358 143 V 164 H 734 V 143 A 9 9 0 0 1 743 134 Z" fill="#1d4ed8"/>
+  <text x="1046.0" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Pure ASGI Loopback Middleware Stack (无 BaseHTTPMiddleware 缓冲副作用)</text>
+  <text x="1046.0" y="182" text-anchor="middle" fill="#334155" font-size="11.5">外层 _LocalSecurityMiddleware: 强校验 Host (loopback) 与 Origin/Referer 同源边界</text>
+  <text x="1046.0" y="199" text-anchor="middle" fill="#334155" font-size="11.5">内层 _RequestBodyLimitMiddleware: 流式字节上限拦截 (413 PAYLOAD_TOO_LARGE)</text>
+  <text x="1046.0" y="216" text-anchor="middle" fill="#334155" font-size="11.5">关闭 OpenAPI / Swagger UI (docs_url=None, openapi_url=None) 收敛暴露面</text>
+<rect x="734" y="268" width="298" height="132" rx="9" fill="#ffffff" stroke="#2563eb" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 743 268 H 1023 A 9 9 0 0 1 1032 277 V 298 H 734 V 277 A 9 9 0 0 1 743 268 Z" fill="#1d4ed8"/>
+  <text x="883.0" y="288" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">数据面路由 (/api/v1/*)</text>
+  <text x="883.0" y="316" text-anchor="middle" fill="#334155" font-size="11.5">GET /, /static/app.{css,js} (strict CSP)</text>
+  <text x="883.0" y="333" text-anchor="middle" fill="#334155" font-size="11.5">POST/DEL /api/v1/sessions (web_*|cli_*)</text>
+  <text x="883.0" y="350" text-anchor="middle" fill="#334155" font-size="11.5">POST /api/v1/query &amp; /query/stream (SSE)</text>
+  <text x="883.0" y="367" text-anchor="middle" fill="#334155" font-size="11.5">GET /api/v1/health/{live,ready}, /status</text>
+  <text x="883.0" y="384" text-anchor="middle" fill="#334155" font-size="11.5">强制 X-AtlasRAG-Client CSRF 头</text>
+<rect x="1060" y="268" width="298" height="132" rx="9" fill="#ffffff" stroke="#b45309" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 1069 268 H 1349 A 9 9 0 0 1 1358 277 V 298 H 1060 V 277 A 9 9 0 0 1 1069 268 Z" fill="#b45309"/>
+  <text x="1209.0" y="288" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">控制面路由 (/api/v1/control/*)</text>
+  <text x="1209.0" y="316" text-anchor="middle" fill="#334155" font-size="11.5">POST /control/sync</text>
+  <text x="1209.0" y="333" text-anchor="middle" fill="#334155" font-size="11.5">POST /control/recover</text>
+  <text x="1209.0" y="350" text-anchor="middle" fill="#334155" font-size="11.5">GET /control/operations/{id}</text>
+  <text x="1209.0" y="367" text-anchor="middle" fill="#334155" font-size="11.5">POST /control/shutdown</text>
+  <text x="1209.0" y="384" text-anchor="middle" fill="#334155" font-size="11.5">严格 Bearer control.token (Web 不可见)</text>
+<rect x="734" y="422" width="624" height="130" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 743 422 H 1349 A 9 9 0 0 1 1358 431 V 452 H 734 V 431 A 9 9 0 0 1 743 422 Z" fill="#b45309"/>
+  <text x="1046.0" y="442" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">浏览器断连检测与资源释放监管 (Sub-7 验证)</text>
+  <text x="1046.0" y="470" text-anchor="middle" fill="#334155" font-size="11.5">· 浏览器点击 Cancel -&gt; AbortController 中断 Fetch ReadableStream</text>
+  <text x="1046.0" y="487" text-anchor="middle" fill="#334155" font-size="11.5">· ASGI 单一消费协程 _watch_http_disconnect 监听 http.disconnect 触发 DisconnectSignal</text>
+  <text x="1046.0" y="504" text-anchor="middle" fill="#334155" font-size="11.5">· 取消异步查询协程并等待 settled 释放 QueryLease 与 GPU 信号量，界面显示诚实状态提示</text>
+<rect x="734" y="574" width="624" height="122" rx="9" fill="#f0fdf4" stroke="#15803d" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 743 574 H 1349 A 9 9 0 0 1 1358 583 V 604 H 734 V 583 A 9 9 0 0 1 743 574 Z" fill="#15803d"/>
+  <text x="1046.0" y="594" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">可控停机与 CLEAN_SHUTDOWN 回执验证 (atlasrag stop)</text>
+  <text x="1046.0" y="622" text-anchor="middle" fill="#334155" font-size="11.5">· CLI 发送 POST /control/shutdown -&gt; RuntimeGate 拒绝新请求并排空在飞任务</text>
+  <text x="1046.0" y="639" text-anchor="middle" fill="#334155" font-size="11.5">· 依次关闭 httpx、Redis、Milvus、PG 连接池并释放 runtime.lock</text>
+  <text x="1046.0" y="656" text-anchor="middle" fill="#334155" font-size="11.5">· stop 命令核对 /proc/&lt;pid&gt; 退出与服务端写出的 CLEAN_SHUTDOWN 回执</text>
+<line x1="356" y1="232" x2="356" y2="254" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="356" y1="368" x2="356" y2="390" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="356" y1="518" x2="356" y2="540" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="883" y1="246" x2="883" y2="268" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="1209" y1="246" x2="1209" y2="268" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="650" y1="444" x2="734" y2="334" stroke="#1d4ed8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="649.0" y="358" width="86" height="17" rx="4" fill="#f8fafc" fill-opacity="0.92"/>
+  <text x="692" y="370" text-anchor="middle" fill="#1d4ed8" font-size="11" font-weight="600">QueryLease</text>
+<line x1="650" y1="476" x2="734" y2="476" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+  <rect x="638.5" y="458.0" width="107" height="17" rx="4" fill="#f8fafc" fill-opacity="0.92"/>
+  <text x="692.0" y="470.0" text-anchor="middle" fill="#b45309" font-size="11" font-weight="600">Cancel Settle</text>
+<path d="M 1358 334 H 1388 V 635 H 1358" fill="none" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+  <rect x="1328.0" y="473" width="72" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="1364" y="485" text-anchor="middle" fill="#15803d" font-size="11" font-weight="600">Shutdown</text>
+<line x1="734" y1="635" x2="650" y2="495" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+  <rect x="631.5" y="556" width="121" height="17" rx="4" fill="#f8fafc" fill-opacity="0.92"/>
+  <text x="692" y="568" text-anchor="middle" fill="#15803d" font-size="11" font-weight="600">Drain &amp; Release</text>
+<text x="36" y="756" fill="#64748b" font-size="11.5">Verified against src/atlasrag/runtime/{ownership,composition,coordinator,gate,cache_freshness,tasks}.py and src/atlasrag/server/{app,auth,service}.py.</text>
+</svg>

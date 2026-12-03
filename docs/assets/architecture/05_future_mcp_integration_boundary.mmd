@@ -1,0 +1,29 @@
+flowchart LR
+    subgraph Caller["企业调用方 (Enterprise MCP Host)"]
+        HOST["AI 平台 / MCP Client<br/>携带已认证 Principal & Domain 权限上下文"]
+    end
+
+    subgraph Deliverable["[Future Work — 外部服务商 Stage 13 交付层]"]
+        MCP_SRV["AtlasRAG Enterprise MCP Server<br/>独立 mcp_* 会话命名空间 (与 Web UI web_* 隔离)"]
+        TOOL["唯一检索工具: search_domain_docs<br/>(strictly local-knowledge-only)"]
+        ACL["Zero-Trust Domain ACL 构建器<br/>按 Principal 注入强制 domain / classification 约束"]
+        CACHE["Permission-Aware Evidence Cache<br/>包含 domain_epochs + ACL 上下文哈希，严禁跨域串读"]
+    end
+
+    subgraph Core["可复用 AtlasRAG 现有内核与数据平面"]
+        RT["Single Runtime Ownership<br/>ApplicationCoordinator · RuntimeGate · ResourceGuard"]
+        SCOPE["扩展 RetrievalFilterCompiler<br/>Milvus 标量字段硬前置过滤 (Hard Pre-Filter)"]
+        LOCAL["LocalEvidenceRunner (Strict Local)<br/>Qwen3 + Milvus Hybrid + RRF + BGE + ParentContext"]
+        STORAGE["PostgreSQL 17.8 (扩展 domain/acl 元数据 + Alembic)<br/>Milvus v2.6.20 atlas_chunks · Redis 8.2.10"]
+    end
+
+    subgraph Forbidden["[FORBIDDEN BY ADR-003 SECURITY BOUNDARY]"]
+        NO_WEB["X 禁止暴露 search_external_evidence<br/>X 禁止本地不足时隐式回退 SearXNG / 外部 HTTP<br/>X 禁止内部查询词 / 域标签 / 证据文本外泄"]
+    end
+
+    HOST --> MCP_SRV --> TOOL --> ACL
+    ACL --> SCOPE
+    ACL --> CACHE
+    MCP_SRV --> RT --> LOCAL --> STORAGE
+    SCOPE --> LOCAL
+    MCP_SRV -. "绝对物理与契约阻断" .-x NO_WEB

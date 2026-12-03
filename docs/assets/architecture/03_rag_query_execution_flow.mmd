@@ -1,0 +1,17 @@
+flowchart TD
+    REQ["UserTurnRequest<br/>session_id · query · QueryFilters (file_name, source_type, sheet_name)"] --> C_LOOKUP["SessionQueryCache.lookup_with_status<br/>atlasrag:query:{session_id}:{runtime_fingerprint}:{request_hash}"]
+    C_LOOKUP -->|"Cache HIT (~5-7ms, Fence 有效)"| FAST["跳过检索与 LLM 生成<br/>SSE: ACCEPTED -> FINAL (0 LLM 调用)"]
+    C_LOOKUP -->|"Cache MISS / BYPASSED"| QC["QueryConstructionService<br/>DeepSeek Rewrite + 闭集 QueryFilters"]
+    QC --> SCOPE["PublishedRevisionSnapshotService + RetrievalFilterCompiler<br/>仅检索已发布 current_revision_id 的 TEXT_CHILD 与 TABLE"]
+    SCOPE --> HYBRID["Milvus Dense HNSW (Top-20) + BM25 (Top-20)<br/>RRF 融合 (rrf_k=60)"]
+    HYBRID --> RERANK["BAAI/bge-reranker-v2-m3 (cuda:0 FP16)<br/>Top-20 -> Top-5 · max_evidence=5"]
+    RERANK --> PARENT["ParentContextService<br/>TEXT_CHILD 回溯 TEXT_PARENT (Redis Parent Cache 加速)<br/>TEXT_PARENT source_anchor=None | TABLE 保留 SourceAnchor"]
+    PARENT --> SUFF["DeterministicSufficiencyProfile<br/>SUFFICIENT (>=0.5) | AMBIGUOUS (0.2~0.5) | INSUFFICIENT (<0.2)"]
+    SUFF --> ROUTE{"CorrectiveRoutingService"}
+    ROUTE -->|"SUFFICIENT -> ANSWER"| ANS["AnswerSubgraph (deepseek-flash)<br/>生成审校答案 + CitationResolver ([L*] / [W*])"]
+    ROUTE -->|"语义重试 (Retry Budget)"| QC
+    ROUTE -->|"WEB_FALLBACK (Stage 12 延期 / 未来 MCP 禁止)"| DEFER["Local-First 返回安全提示<br/>企业 MCP 必须禁止外网回退 (ADR-003)"]
+    ANS --> C_WRITE{"仅本地可信且未熔断?"}
+    C_WRITE -->|"Yes (web_invoked=False & Fence 匹配)"| STORE["有界回写 Redis Query Cache"]
+    C_WRITE -->|"No (Web/Degraded)"| SKIP["保持不缓存 (Skip Write)"]
+    STORE & SKIP --> OUT["SSE FinalResponse + Local/Web Citations"]
