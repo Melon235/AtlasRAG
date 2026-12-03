@@ -29,7 +29,7 @@
 
 - **核心追问：** *为什么不允许同时运行一个常驻 `serve` HTTP 进程和独立后台 `sync` Worker 进程？*
 - **核心回答点：**
-  1. 在消费级 `RTX 3070 8GB` GPU 上，`Qwen3-Embedding-0.6B` + `BAAI/bge-reranker-v2-m3` 共同加载就占用 `~4.6–4.9 GiB` VRAM；两个进程各自初始化模型会瞬间 `CUDA OOM`。此外，后台改版索引若与在线查询并发，会导致 Milvus 与 Redis 状态撕裂。
+  1. 在消费级 `RTX 3070 8GB` GPU 上，`Qwen3-Embedding-0.6B` + `BAAI/bge-reranker-v2-m3` 共同加载就占用 `~4.6–4.9 GiB` VRAM；两个进程各自初始化模型会显著放大 `CUDA OOM`（显存耗尽）与资源竞争风险。此外，后台改版索引若与在线查询并发，会导致 Milvus 与 Redis 状态撕裂。
   2. 通过 [`RuntimeOwnershipLock`](../../src/atlasrag/runtime/ownership.py)（基于 `~/.local/state/atlasrag/runtime.lock` 的 Linux `FLOCK` + 读取 `/proc/<pid>/fdinfo` 核验内核锁归属，而不相信内存布尔标志）强制实现**同机器同 UID 单所有权**。
   3. 所有运维动作（`sync` / `recover` / `stop`）通过受 `0o600 control.token` 保护的本地 `/api/v1/control/*` 接入同一个 [`ApplicationCoordinator`](../../src/atlasrag/runtime/coordinator.py)，由 [`RuntimeGate`](../../src/atlasrag/runtime/gate.py) 先阻塞新查询、等待 `active_queries == 0` 排空后进入 `MaintenanceLease`；GPU 调用受 [`ResourceGuard`](../../src/atlasrag/runtime/resources.py) 信号量有界控制。
 
@@ -48,7 +48,7 @@
 - **核心回答点（极具含金量的实证故事）：**
   1. **问题定位：** 在真实运行 `OD12-02` 用例 `Sub-1`（询问 Helios Gateway 遥测端口与维护窗口）时，Markdown 表格 chunk 内容孤立，交叉编码器 `BGE-reranker-v2-m3` 打分仅 `0.218503`（`AMBIGUOUS`，未过 `0.50` 门槛），而在无过滤条件时甚至排在另一篇文档后（Rank-2）。
   2. **克制方案与消融对比：** 我们**拒绝靠调低阈值作弊**，而是在真机 CUDA `BGE-reranker-v2-m3` 上做了 4 方案 × 3 次重复（`spread=0.0`）消融：比较 `A_raw` (`v1`)、`B1_breadcrumb_newline` (`' > '.join(section_path) + "\n" + table_text`)、`B2_headings_double_newline` 和 `B3_leaf_heading`。结果仅用叶子标题（`B3`: `0.416381`）上下文仍不够，而完整祖先面包屑 **`B1`** 直接跃升到 **`0.959762`**（在极难单维度词查询 `diag_maint_only` 也从 `0.024657 -> 0.727975`）。
-  3. **为何保持 `TEXT_CHILD` 原文：** 正负向对照组证明 `B1` 仅增强 `TABLE` 就足以激活表格能力，同时 `5` 组负向干扰（含同文档缺字段干扰与 Web 专属 `RFC 6585` 问题）全部稳定在 `0.000080`–`0.043937`，彻底避免假阳性扩张。
+  3. **为何保持 `TEXT_CHILD` 原文：** 正负向对照组证明 `B1` 仅增强 `TABLE` 就足以激活受测表格表现，同时 `5` 组负向干扰（含同文档缺字段干扰与 Web 专属 `RFC 6585` 问题）全部稳定在 `0.000080`–`0.043937`，避免受测面板出现假阳性扩张。
 
 ---
 
@@ -71,8 +71,8 @@
 ## 专题 8：确定性充分性门控与 LangGraph 纠错路由
 
 - **核心回答点：**
-  1. `DeterministicSufficiencyProfile` 依据最高重排分与最小阈值给出三态枚举：`>= 0.50` -> `SUFFICIENT`；`0.20..0.50` -> `AMBIGUOUS`；`< 0.20` -> `INSUFFICIENT`。
-  2. `RagCoreSubgraph` 中的 `CorrectiveRoutingService` 根据该枚举和已用尝试次数 `local_attempt_index` 决策：**`ANSWER`**、**语义重写重试**（改写或放宽条件后重查本地）、或走向 **`WEB`** 分支（在 Stage 12 `local-first-7` 下已批准延期，且在未来企业 MCP 中按 `ADR-003` 被彻底禁用）。
+  1. `DeterministicSufficiencyProfile` 对交叉编码器分数使用固定排序截断阈值：`>= 0.50` -> `SUFFICIENT`、`0.20 < score < 0.50` -> `AMBIGUOUS`、`<= 0.20` -> `INSUFFICIENT`；若退回纯 `RRF` 排序则按 `fusion_score >= 0.03` 判定（上述阈值均属非校准检索排序截断值，而非概率估计）。
+  2. `RagCoreSubgraph` 中 `construct_query` 仅在入口运行一次；[`CorrectiveRoutingService`](../../src/atlasrag/services/rag_core/routing.py) 触发 `RETRY_LOCAL`（`max_retries=1`）时经 `prepare_retry -> local_evidence` 清除 `filters.file_name`（仅当原过滤非空时）并在 `AMBIGUOUS` 下恢复 `base.original_query`，**不会**重新调用 `QueryConstructionService` 进行二次重写；若仍不足则进入生产图中主动保留的 **`WEB`** 分支（实时外网验收已在 Stage 12 `local-first-7` 下批准延期，而在未来 Stage 13 企业 MCP 交付层中须按 `ADR-003` 物理/契约禁止）。
 
 ---
 
@@ -113,7 +113,7 @@
 ## 专题 13：Zero-`innerHTML` 原生安全前端设计与增量 SSE 解析
 
 - **核心回答点（[`app.js`](../../src/atlasrag/server/web/app.js)）：**
-  1. 为彻底杜绝 LLM 输出（包括间接提示注入来自知识库的恶意 Markdown 脚本）造成同源 XSS，前端**零使用 `innerHTML`**、无第三方重型前端框架，全部通过原生 `document.createElement` + `.textContent` 构建节点。
+  1. 为在前端 DOM 渲染路径上阻断 LLM 输出（含知识库间接提示注入内容）触发同源 XSS，前端**零使用 `innerHTML`**、无第三方重型前端框架，全部通过原生 `document.createElement` + `.textContent` 构建节点（经 Stage 12 Node/Chromium 对抗回归测试验证）。
   2. `[W*]` 外部引用链接严格限制协议白名单（仅允许规范 `http:`/`https:` 且附带 `rel="noopener noreferrer"`，拦截 `javascript:`、`data:`、`file://` 与内嵌 userinfo）。
   3. 增量 SSE 解析手动处理字节块边界下的致命 UTF-8 解码、`\r\n`/`\n`/`\r` 换行差异及服务端心跳，且直接打包进 Wheel 包 `package-data` (`importlib.resources`)。
 
@@ -131,7 +131,7 @@
 
 - **核心回答点：**
   1. 针对外部计费 API（`DeepSeek`），Stage 9 与 Stage 12 WP-B 均设计了“**预扣准入 + 原子结算（Pre-send Admission & Settlement）**”，拒绝盲发无上限并发，Run 3 共消耗 `2,927` tokens、仅 **`$0.001132236`**，做到每分钱与每条请求状态可对齐。
-  2. `RTX 3070 8GB` 实测单跑加载双模型占 `4,894 MiB`、峰值 `4,923 MiB`（剩 `>3 GiB` 缓冲），但在 `8 GiB` WSL2 主机上 Docker 栈 + 模型叠加 RAM 达 `5,233 MiB` 并动用了 `1,658 MiB` Swap，因此文档工程规范里诚实推荐用户使用 `16 GiB+` 主机内存。
+  2. `RTX 3070 8GB` 实测单跑加载双模型占 `4,894 MiB`、查询结束后实测 VRAM 为 `4,923 MiB`（剩 `>3 GiB` 缓冲），但在 `8 GiB` WSL2 主机上 Docker 栈 + 模型叠加 RAM 达 `5,233 MiB` 并动用了 `1,658 MiB` Swap，因此文档工程规范里诚实推荐用户使用 `16 GiB+` 主机内存。
 
 ---
 
@@ -148,4 +148,4 @@
 - **核心回答点：**
   1. **工具收敛：** 只暴露受控本地工具 `search_domain_docs`，入参受服务端 Zero-Trust Token 解析后的 `allowed_domains` 与 `classification` 约束，禁止相信调用方透传的未鉴权范围。
   2. **硬前置过滤（Hard Pre-Filter）与 Schema 迁移：** 当前 Milvus `atlas_chunks` 设了 `enable_dynamic_field=false`，且 `RetrievalFilterCompiler` 只有 `file_name` / `source_type` / `sheet_name`。外部团队必须新增 PG 字段与 Alembic 迁移，并按新 `milvus_schema_version` 重建索引，在 Dense/BM25 搜索执行**之前**强制下推 ACL 标量过滤（绝不能先检索再后过滤）。
-  3. **Domain Epoch 权限感知缓存与会话隔离：** `mcp_*` 会话命名空间完全独立于 `web_*`；Evidence Cache 键必须包含主体权限范围哈希与动态 `domain_epoch`，一旦某部门文档权限回收，立即拨动 epoch 作废旧缓存，彻底杜绝越权缓存串读。
+  3. **Domain Epoch 权限感知缓存与会话隔离：** `mcp_*` 会话命名空间完全独立于 `web_*`；Evidence Cache 键必须包含主体权限范围哈希与动态 `domain_epoch`，一旦某部门文档权限回收，立即拨动 epoch 作废旧缓存，并配合 PostgreSQL 规范二次核验防止越权缓存串读。

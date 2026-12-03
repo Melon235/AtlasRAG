@@ -8,10 +8,10 @@
 ## 一、演示准备（Pre-Demo Checklist）
 
 1. 在终端 1 确认服务已启动（监听 `http://127.0.0.1:8000/`），并提前完成知识库同步（以 `OD12-02` 4 篇合成运维文档为例：`01_helios_overview.md`、`02_helios_cache_policy.md`、`03_aurora_scheduler_notes.txt`、`04_borealis_storage.md`）。
-2. 在终端 2 运行就绪确认（**全程 0 付费开销**）：
+2. 在终端 2 运行就绪确认（使用 `--no-sync` 保留已同步的可选 CUDA 依赖，**全程 0 付费开销**）：
    ```bash
-   uv run --frozen atlasrag health --ready
-   uv run --frozen atlasrag status --refresh
+   uv run --no-sync atlasrag health --ready
+   uv run --no-sync atlasrag status --refresh
    ```
    确认返回 `mode=SERVING ready=True verified=True` 且 `postgres / milvus / redis / embedding / reranker` 均显示 `HEALTHY`。（注：在离线/无外网环境下 `searxng` 显示 `UNHEALTHY` 属于预期行为，不影响本地 RAG 就绪状态。）
 3. 浏览器打开 **`http://127.0.0.1:8000/`**，核对顶部绿色状态胶囊显示 **`Ready`** 与 **`knowledge_verified=true`**。
@@ -54,7 +54,7 @@
   - 浏览器 `AbortController` 立即中止 Fetch 流；UI 进入黄色 **`Cancelled`** 状态并诚实提示服务端断连监管与资源 settled 清理信息；此前历史轮次表保持完好不被覆盖。
 
 ### 场景 7 · 取消后下一轮健康恢复 (`Sub-8`) & CLI 优雅停机
-- **操作：** 清空过滤器，提出未命中过的新问题：`What are Helios Edge Cache default TTL, max object size, and bypass header?`；完成后在终端 2 执行 `uv run --frozen atlasrag stop`。
+- **操作：** 清空过滤器，提出未命中过的新问题：`What are Helios Edge Cache default TTL, max object size, and bypass header?`（未命中缓存的查询将调用托管 `DeepSeek` API）；完成后在终端 2 执行 `uv run --no-sync atlasrag stop`。
 - **预期效果（对照 [`08_sub8_post_cancel_recovery.png`](../assets/screenshots/08_sub8_post_cancel_recovery.png)）：**
   - 系统未发生卡死或连接池泄漏，顺利回答 `450 seconds`、`256 KiB`、`X-Helios-Bypass: 1` 并标注 `[L1]`/`[L2]` `02_helios_cache_policy.md`。
   - `atlasrag stop` 输出 `Clean shutdown verified ...`，释放 `runtime.lock`。

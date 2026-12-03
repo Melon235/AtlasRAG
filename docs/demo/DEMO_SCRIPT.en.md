@@ -8,10 +8,10 @@
 ## 1. Pre-Demo Verification Checklist
 
 1. Confirm Terminal 1 is running `atlasrag serve` on `http://127.0.0.1:8000/` with a synchronized knowledge base (e.g., the 4 synthetic `OD12-02` documents: `01_helios_overview.md`, `02_helios_cache_policy.md`, `03_aurora_scheduler_notes.txt`, `04_borealis_storage.md`).
-2. In Terminal 2, run zero-paid readiness checks:
+2. In Terminal 2, run zero-paid readiness checks (using `--no-sync` to preserve optional CUDA groups):
    ```bash
-   uv run --frozen atlasrag health --ready
-   uv run --frozen atlasrag status --refresh
+   uv run --no-sync atlasrag health --ready
+   uv run --no-sync atlasrag status --refresh
    ```
    Confirm `mode=SERVING ready=True verified=True` and `HEALTHY` badges for `postgres`, `milvus`, `redis`, `embedding`, and `reranker` (`searxng` may show `UNHEALTHY` in local-only environments without blocking local RAG readiness).
 3. Open **`http://127.0.0.1:8000/`** and confirm **`Ready`** and **`knowledge_verified=true`**.
@@ -41,7 +41,7 @@
 - **Expected Result ([`07_sub7_browser_cancelled.png`](../assets/screenshots/07_sub7_browser_cancelled.png)):** Browser `AbortController` terminates the Fetch stream; UI enters amber **`Cancelled`** state with the honest server disconnect/settlement notice while leaving prior turn rows intact.
 
 ### Step 7 — Post-Cancel Recovery (`Sub-8`) & Clean CLI Shutdown
-- **Action:** Click **Clear Filters**, submit `What are Helios Edge Cache default TTL, max object size, and bypass header?`, then run `uv run --frozen atlasrag stop` in Terminal 2.
+- **Action:** Click **Clear Filters**, submit `What are Helios Edge Cache default TTL, max object size, and bypass header?` (cache-miss queries invoke hosted `DeepSeek`), then run `uv run --no-sync atlasrag stop` in Terminal 2.
 - **Expected Result ([`08_sub8_post_cancel_recovery.png`](../assets/screenshots/08_sub8_post_cancel_recovery.png)):** Succeeds cleanly on the very next turn (`450 seconds`, `256 KiB`, `X-Helios-Bypass: 1`, `[L1]`/`[L2]` `02_helios_cache_policy.md`), and `atlasrag stop` confirms `Clean shutdown verified` while releasing `runtime.lock`.
 
 ---

@@ -1,43 +1,43 @@
 flowchart TB
-    subgraph Clients["客户端与未来外部集成入口 (Clients & Future Work)"]
-        WEB["Web Demo Browser UI<br/>GET / , /static/app.css , /static/app.js<br/>页面内存会话 web_* · SSE"]
-        CLI["Operational CLI (atlasrag)<br/>serve · ask · health · status · sync · recover · stop"]
-        MCP["[Future Work — 外部服务商实现]<br/>Enterprise MCP Server (mcp_* · ADR-003)<br/>Strictly Local-Knowledge-Only"]
+    subgraph Clients["客户端与接入边界 (Clients & Future Work Boundary)"]
+        WEB["Web Demo Browser UI<br/>GET / · /static/app.css · /static/app.js (importlib.resources)<br/>页面内存会话 web_* · Incremental SSE · AbortController"]
+        CLI["Operational CLI (atlasrag)<br/>serve · ask · health · status · sync · recover · stop<br/>控制面读取 0o600 control.token"]
+        MCP["[Future Work — 外部服务商 Stage 13 · ADR-003]<br/>Enterprise MCP Server (mcp_* 独立会话)<br/>search_domain_docs · Trusted Auth -> Effective Scope -> Local Only"]
     end
 
-    subgraph Runtime["单进程运行时与传输安全边界 (One RAG Engine, One Runtime Owner)"]
-        HTTP["FastAPI Loopback Server (127.0.0.1)<br/>Pure ASGI Security: Host/Origin/CSRF + Bearer Token<br/>/api/v1/{sessions,query,query/stream,health/*,status,control/*}"]
-        COORD["ApplicationCoordinator & RuntimeGate<br/>RuntimeOwnershipLock (runtime.lock) · ResourceGuard (GPU Semaphore)<br/>CacheFreshnessBarrier · InFlightTaskRegistry"]
+    subgraph Runtime["单进程运行时所有权与安全传输边界 (One RAG Engine, One Runtime Owner)"]
+        HTTP["FastAPI Loopback Server (127.0.0.1)<br/>Pure ASGI Security: Host / Origin / Referer / X-AtlasRAG-Client<br/>数据面 /api/v1/{sessions,query,query/stream,health/*,status}<br/>控制面 /api/v1/control/{sync,recover,operations,shutdown} Bearer Token"]
+        COORD["ApplicationCoordinator & RuntimeGate<br/>RuntimeOwnershipLock (runtime.lock FLOCK) · ResourceGuard (gpu_concurrency)<br/>CacheFreshnessBarrier · InFlightTaskRegistry"]
     end
 
     subgraph Orchestration["核心 RAG 编排引擎 (LangGraph 1.2.15)"]
         RETGRAPH["retrieval_graph<br/>cache_lookup -> rag_core -> cache_write"]
-        RAGCORE["RagCoreSubgraph<br/>construct_query -> local_evidence -> route_local_evidence"]
-        ANSWER["AnswerSubgraph<br/>AnswerGenerator -> CitationResolver ([L*] / [W*])"]
+        RAGCORE["RagCoreSubgraph<br/>construct_query (1x) -> local_evidence -> route_local_evidence<br/>RETRY_LOCAL: prepare_retry (max_retries=1) -> local_evidence<br/>WEB: web_evidence -> build_answer_input -> answer | safe_failure"]
+        ANSWER["AnswerSubgraph & CitationResolver<br/>DeepSeek Generation + [L*] / [W*] Citation Verification"]
     end
 
     subgraph Models["混合检索与离线本地 CUDA 推理 (cuda:0)"]
-        HYBRID["HybridRetrievalService<br/>Dense Top-20 + BM25 Top-20 -> RRF (k=60)"]
+        HYBRID["HybridRetrievalService<br/>PublishedRevision + RetrievalFilterCompiler (闭集白名单)<br/>Dense HNSW Top-20 + BM25 Top-20 -> RRF (k=60)"]
         QWEN["Qwen/Qwen3-Embedding-0.6B<br/>FP16 · 1024-dim · L2=1.0 · Offline"]
         BGE["BAAI/bge-reranker-v2-m3<br/>Cross-Encoder · Top-20 -> Top-5 · Offline"]
         PCTX["ParentContextService<br/>TEXT_PARENT (source_anchor=None) | TABLE (SourceAnchor)"]
     end
 
     subgraph Data["持久化存储与缓存层 (Persistence & Cache)"]
-        PG["PostgreSQL 17.8 (无 pgvector)<br/>documents · elements · chunks · runtime_metadata"]
-        MILVUS["Milvus v2.6.20 + etcd + MinIO<br/>atlas_chunks (Dense HNSW + BM25 + JSON)"]
-        REDIS["Redis 8.2.10<br/>Query Cache (atlasrag:query:*) · Parent Cache · Fence"]
+        PG["PostgreSQL 17.8 (不使用 pgvector)<br/>documents · elements · chunks · runtime_metadata"]
+        MILVUS["Milvus v2.6.20 + etcd + MinIO<br/>atlas_chunks (Dense HNSW + BM25 sparse_vector + JSON)"]
+        REDIS["Redis 8.2.10<br/>Session Query Cache (atlasrag:query:*) · Parent Cache · Write Fence"]
     end
 
-    subgraph External["外部模型与已延期边界"]
-        DS["DeepSeek API (deepseek-flash)<br/>Query Rewrite & Grounded Generation"]
-        SEARX["SearXNG (代码保留)<br/>Stage 12 Live 验收已延期 ADR-003<br/>未来 MCP 严禁任何外网搜索/回退"]
+    subgraph External["外部 LLM 与当前保留的 Web 回退链 (Live 验收已延期)"]
+        DS["DeepSeek API (deepseek-flash)<br/>Query Rewrite (1x) & Answer Generation · Cache HIT 跳过"]
+        SEARX["Retained Web Fallback Path<br/>SearxngSearchProvider -> SafeHttpFetcher -> Sanitized Web Evidence<br/>Stage 12 Live 验收 DEFERRED (ADR-003) · 未来 MCP 严禁接入"]
     end
 
     WEB --> HTTP
     CLI --> HTTP
     CLI --> COORD
-    MCP -. "Future Stage 13 (Local-Only)" .-> COORD
+    MCP -. "Future Work: Strict Local-Only Scope + Canonical Revalidation" .-> COORD
     HTTP --> COORD --> RETGRAPH
     RETGRAPH --> RAGCORE --> HYBRID
     RAGCORE --> ANSWER --> DS
@@ -46,4 +46,4 @@ flowchart TB
     HYBRID --> BGE --> PCTX --> PG
     RETGRAPH <--> REDIS
     PCTX <--> REDIS
-    RAGCORE -. "Deferred in S12; Forbidden in MCP" .-> SEARX
+    RAGCORE -. "WEB Route Active in Production (Live S12 Acceptance DEFERRED)" .-> SEARX

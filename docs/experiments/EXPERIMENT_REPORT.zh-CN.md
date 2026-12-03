@@ -19,11 +19,11 @@
 | 实验编号 | 实验主题 | 数据集与模型配置 | 核心实证结论 |
 |---|---|---|---|
 | **E1** | Stage 9 真实 PDF 检索诊断 (`DIAGNOSTIC_SUBCORPUS_50_FINAL`) | `50` 篇 ArXiv PDF (`open_ragbench`) · `30` 查询 (`24 TEXT / 6 TEXT_TABLE`) · Web OFF · Cache OFF | 全部 `30/30` 命中 Rank-1（**`Hit@1/MRR/nDCG@10 = 1.0`**）；揭示小规模子集饱和度问题，并测定 Dense `73.79ms` / BM25 `18.27ms` / Fusion `12.25ms` / Rerank `349.72ms`。 |
-| **E2** | Stage 9 `DeepEval 4.2.4` 生成质量局部评测 (`DEEPEVAL_PANEL_20_PARTIAL`) | `20` 题（`16 TEXT / 4 TEXT_TABLE`） · `deepseek-flash` Judge | 完成 **`43/100`** 指标-用例：**Faithfulness `0.9917` (`20/20`)**、**Answer Relevancy `0.9273` (`20/20`)**、Contextual Relevancy `0.2587` (`3/20`)；Precision/Recall **`0/20 NOT_EXECUTED`**（硬预算上限拦截，非 `0`）。 |
+| **E2** | Stage 9 `DeepEval 4.2.4` 生成质量局部评测 (`DEEPEVAL_PANEL_20_PARTIAL`) | `20` 题（`16 TEXT / 4 TEXT_TABLE`） · `deepseek-flash` Judge | 评测覆盖进度 **`43/100`** 项指标-用例（非质量得分百分比）：**Faithfulness `0.9917` (`20/20`)**、**Answer Relevancy `0.9273` (`20/20`)**、Contextual Relevancy `0.2587` (`3/20`)；Precision/Recall **`0/20 NOT_EXECUTED`**（硬预算上限拦截，非 `0`）。 |
 | **E3** | 受控 CUDA BGE A/B 消融与 `v1 -> v2` 重建验证 | `OD12-02` (`4` 文件 / `13` 规范分块) + 外部对照 · `BAAI/bge-reranker-v2-m3` FP16 (`cuda:0`) · `3` 轮重复 | `representation-v2`（仅对 `TABLE` 拼接 `' > '.join(section_path)`）将 `Sub-1` 得分从 **`0.218503` 提升至 `0.959762`**（`+0.741259`）；`5` 组负向对照全部 `< 0.05`，**阈值为 `0.50 / 0.20` 零改动**。 |
 | **E4** | Redis Query Cache 会话隔离与端到端延迟对比 | `OD12-02` · Session A vs Session B · 真实 DeepSeek + Redis `8.2.10` | Session A：**`2,712.66 -> 5.07 ms`（`~535x`）**；Session B：**`1,388.81 -> 6.75 ms`（`~206x`）**；Session B 对同一问题首查严格 `MISS`；缓存命中 `0` LLM 调用。 |
 | **E5** | Stage 12 Live Run 3 + `F12-FINAL-02` 裁决 + `7/7` 零付费实卡验收 | Headless Chromium + CUDA Qwen3/BGE + PG/Milvus/Redis + `deepseek-flash` | Run 3 历史记录 **`PARTIAL_FAILURE`**；`F12-FINAL-02` 定位 `wpb1_runner.py` 误断言并回溯裁定 `Sub-8 PASS`；`7/7` 零付费实卡 **`PASS`**；**`local-first-7` `ACCEPTED`**（原 8 场景 `NOT PASSED`）。 |
-| **E6** | Live Run 3 算力资源足迹与 Token 账本核算 | `RTX 3070 Laptop GPU (8,192 MiB)` · `7,805 MiB` WSL2 Host RAM | `8/8` 次 `deepseek-flash` 请求全数结算（`2,927` tokens / **`$0.001132236`**）；加载双离线模型后 VRAM 峰值 **`4,923 MiB`**，RAM 峰值 **`5,233 MiB`**。 |
+| **E6** | Live Run 3 算力资源足迹与 Token 账本核算 | `RTX 3070 Laptop GPU (8,192 MiB)` · `7,805 MiB` WSL2 Host RAM | `8/8` 次 `deepseek-flash` 请求全数结算（`2,927` tokens / **`$0.001132236`**）；加载双离线模型并于查询结束后实测 VRAM **`4,923 MiB`**、Host RAM **`5,233 MiB`**。 |
 
 ---
 
@@ -50,7 +50,7 @@
 ## E2 · Stage 9 `DeepEval 4.2.4` 生成质量评测 (`DEEPEVAL_PANEL_20_PARTIAL`)
 
 - **评测面板与模型：** 从上述语料抽取 `20` 题固定面板（`16` `TEXT` + `4` `TEXT_TABLE`），通过完整 `RetrievalRunner` / `RagCore` 产出 `20/20` 个生产回答（`0` 技术错误），采用官方 `deepeval==4.2.4` 与 `deepseek-flash`（关闭 thinking 模式）作为 Judge。
-- **预算与覆盖率事实（依据最终合并账本 [`FINAL_SCORECARD.md`](../stages/stage-09-closeout/FINAL_SCORECARD.md)）：** 在保守账本上限（`$0.787038 / $0.80` 触发 `APPROVED_DEFERRED`）下，共完成 **`43/100`** 项指标-用例评估：
+- **预算与覆盖率事实（依据最终合并账本 [`FINAL_SCORECARD.md`](../stages/stage-09-closeout/FINAL_SCORECARD.md)）：** 在保守账本上限（`$0.787038 / $0.80` 触发 `APPROVED_DEFERRED`）下，实测评测覆盖进度为 **`43/100`** 项指标-用例（即 5 项指标 × 20 用例的覆盖份额，并非质量得分百分比）：
 
 | DeepEval 指标 | 完成度 | 执行状态 | 总均值 | `TEXT` 分片 | `TEXT_TABLE` 分片 | 说明 |
 |---|---:|---|---:|---:|---:|---|
@@ -134,7 +134,7 @@
    - `Sub-8`：`QUERY_REWRITE` `164` tok (`$0.000067200`) + `ANSWER` `615` tok (`$0.000253800`)
    - **全流程总计：** Prompt `2,561` (`256` 缓存 / `2,305` 未缓存) + Output `366` = **`2,927` 总 Tokens**，全部估算费率 **`$0.001132236`**。
 2. **RTX 3070 8GB 显存与 WSL2 主机内存曲线：**
-   - **GPU VRAM (`8,192 MiB` 上限)：** `2,120 MiB`（Baseline）-> `4,894 MiB`（Pre-Query 加载双本地模型，`PyTorch CUDA allocated = 2,219.4 MiB`, `reserved = 2,228.0 MiB`）-> **`4,923 MiB`**（Post-Query 峰值，剩余 `>3.2 GiB` 余量）。
+   - **GPU VRAM (`8,192 MiB` 上限)：** `2,120 MiB`（Baseline）-> `4,894 MiB`（Pre-Query 加载双本地模型，`PyTorch CUDA allocated = 2,219.4 MiB`, `reserved = 2,228.0 MiB`）-> **`4,923 MiB`**（Post-Query 查询结束后实测值，剩余 `>3.2 GiB` 余量）。
    - **Host RAM (`7,805 MiB` WSL2 上限)：** `2,601 -> 5,157 -> 5,233 MiB`（同时 Swap 由 `1,303 -> 1,658 MiB`）。因此在用户手册中推荐日常生产/测试环境配置 `16 GiB+` 系统内存以留出充裕 Docker 缓冲。
 
 ---

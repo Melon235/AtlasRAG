@@ -19,11 +19,11 @@ Every reported number matches the preserved immutable JSON ledgers and integrity
 | ID | Study | Dataset & Stack | Key Verified Outcome |
 |---|---|---|---|
 | **E1** | Stage 9 Real-PDF Retrieval Diagnostic (`DIAGNOSTIC_SUBCORPUS_50_FINAL`) | `50` real ArXiv PDFs (`open_ragbench`) · `30` queries (`24 TEXT / 6 TEXT_TABLE`) · Web OFF · Caches OFF | All `30/30` queries hit Rank-1 (**`Hit@1/MRR/nDCG@10 = 1.0`**); exposes subset saturation while measuring Dense `73.79ms`, BM25 `18.27ms`, Fusion `12.25ms`, Rerank `349.72ms`. |
-| **E2** | Stage 9 `DeepEval 4.2.4` Partial Generation Panel (`DEEPEVAL_PANEL_20_PARTIAL`) | `20` queries (`16 TEXT / 4 TEXT_TABLE`) · `deepseek-flash` Judge | **`43/100`** metric-cases evaluated: **Faithfulness `0.9917` (`20/20`)**, **Answer Relevancy `0.9273` (`20/20`)**, Contextual Relevancy `0.2587` (`3/20`); Precision/Recall **`0/20 NOT_EXECUTED`** (never zero). |
+| **E2** | Stage 9 `DeepEval 4.2.4` Partial Generation Panel (`DEEPEVAL_PANEL_20_PARTIAL`) | `20` queries (`16 TEXT / 4 TEXT_TABLE`) · `deepseek-flash` Judge | **`43/100`** metric-case evaluation coverage (not a quality percentage): **Faithfulness `0.9917` (`20/20`)**, **Answer Relevancy `0.9273` (`20/20`)**, Contextual Relevancy `0.2587` (`3/20`); Precision/Recall **`0/20 NOT_EXECUTED`** (never zero). |
 | **E3** | Controlled CUDA BGE `representation-v2` A/B & `v1 -> v2` Rebuild | `OD12-02` (`4` files / `13` canonical chunks) + external controls · `BAAI/bge-reranker-v2-m3` FP16 (`cuda:0`) · `3` repeats | Prefixing `TABLE` only with `' > '.join(section_path)` lifts `Sub-1` from **`0.218503` to `0.959762`** (`+0.741259`); all `5` negative controls `< 0.05`, thresholds `0.50 / 0.20` untouched. |
 | **E4** | Redis Query Cache & Session A/B Isolation | `OD12-02` · Session A vs Session B · Real `deepseek-flash` + Redis `8.2.10` | Session A: **`2,712.66 -> 5.07 ms` (`~535x`)**; Session B: **`1,388.81 -> 6.75 ms` (`~206x`)**; cross-session `MISS` strictly enforced; `0` LLM calls on `HIT`. |
 | **E5** | Stage 12 Live Run 3 + `F12-FINAL-02` + `7/7` Zero-Paid Qualification | Headless Chromium + CUDA Qwen3/BGE + PG/Milvus/Redis + `deepseek-flash` | Run 3 recorded **`PARTIAL_FAILURE`** (unfixed `Sub-8` test assertion); `F12-FINAL-02` retrospective PASS + **`7/7` zero-paid PASS**; **`local-first-7` `ACCEPTED`** (original 8-scenario **NOT PASSED**). |
-| **E6** | Token Cost Accounting & RTX 3070 8GB Hardware Footprint | `RTX 3070 Laptop GPU (8,192 MiB)` · `7,805 MiB` WSL2 Host RAM | `8/8` settled DeepSeek requests (**`2,927` tokens / `$0.001132236`**); peak VRAM **`4,923 MiB`**, peak Host RAM **`5,233 MiB`**. |
+| **E6** | Token Cost Accounting & RTX 3070 8GB Hardware Footprint | `RTX 3070 Laptop GPU (8,192 MiB)` · `7,805 MiB` WSL2 Host RAM | `8/8` settled DeepSeek requests (**`2,927` tokens / `$0.001132236`**); observed post-query VRAM **`4,923 MiB`**, post-query Host RAM **`5,233 MiB`**. |
 
 ---
 
@@ -45,7 +45,7 @@ Every reported number matches the preserved immutable JSON ledgers and integrity
 
 ## E2 — Stage 9 Partial `DeepEval 4.2.4` Evaluation (`DEEPEVAL_PANEL_20_PARTIAL`)
 
-Evaluated across `20` frozen queries (`16 TEXT`, `4 TEXT_TABLE`) captured cleanly (`20/20`, `0` technical errors) using `deepeval==4.2.4` and `deepseek-flash` (non-thinking). Under the conservative ledger budget ceiling (`$0.787038 / $0.80`, triggering `APPROVED_DEFERRED`), **`43/100`** metric-case evaluations completed ([`FINAL_SCORECARD.md`](../stages/stage-09-closeout/FINAL_SCORECARD.md)):
+Evaluated across `20` frozen queries (`16 TEXT`, `4 TEXT_TABLE`) captured cleanly (`20/20`, `0` technical errors) using `deepeval==4.2.4` and `deepseek-flash` (non-thinking). Under the conservative ledger budget ceiling (`$0.787038 / $0.80`, triggering `APPROVED_DEFERRED`), **`43/100`** metric-case evaluations completed (evaluation coverage across 5 metrics × 20 queries, not a quality percentage) ([`FINAL_SCORECARD.md`](../stages/stage-09-closeout/FINAL_SCORECARD.md)):
 
 | DeepEval Metric | Coverage | Status | Overall Mean | `TEXT` Slice | `TEXT_TABLE` Slice | Boundary Notes |
 |---|---:|---|---:|---:|---:|---|
@@ -108,7 +108,7 @@ Under `representation-v1`, standalone Markdown `TABLE` chunks lacked heading con
   - `Sub-8`: `164` (`$0.000067200`) + `615` (`$0.000253800`)
   - **Total:** `2,561` prompt (`256` cached / `2,305` uncached) + `366` output = **`2,927` total tokens**, **`$0.001132236`** total estimated cost.
 - **RTX 3070 8GB & WSL2 Host Memory Curve:**
-  - **GPU VRAM (`/ 8,192 MiB`):** `2,120` (Baseline) -> `4,894` (Models Loaded; PyTorch `allocated=2,219.4 MiB`, `reserved=2,228.0 MiB`) -> **`4,923 MiB`** (Post-Query peak).
+  - **GPU VRAM (`/ 8,192 MiB`):** `2,120` (Baseline) -> `4,894` (Models Loaded; PyTorch `allocated=2,219.4 MiB`, `reserved=2,228.0 MiB`) -> **`4,923 MiB`** (observed Post-Query reading).
   - **Host RAM (`/ 7,805 MiB`):** `2,601 -> 5,157 -> 5,233 MiB` (Swap `1,303 -> 1,586 -> 1,658 MiB` / `2,048 MiB`). `16 GiB+` system RAM is recommended for smooth parallel container + model operation.
 
 ---

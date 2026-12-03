@@ -12,28 +12,31 @@ This guide explains how a normal user installs, configures, starts, syncs, queri
 - **Python & Tooling:** Python `3.11` (`>=3.11,<3.12`), [`uv`](https://docs.astral.sh/uv/), and Docker Engine with Docker Compose v2.
 - **GPU / CUDA:** NVIDIA GPU with CUDA 12.6 runtime support (`torch==2.13.0` from `pytorch-cu126`). Both `Qwen/Qwen3-Embedding-0.6B` and `BAAI/bge-reranker-v2-m3` (`BgeRerankerProvider` requires `"cuda"` / `"cuda:0"`) run locally in FP16 on CUDA.
 - **Measured Footprint & Limitations:**
-  - **VRAM:** `~4.6–4.9 GiB` total GPU memory used (`~2.2 GiB` PyTorch CUDA allocated) on an `8 GiB` NVIDIA GeForce RTX 3070 Laptop GPU when both Qwen and BGE are loaded.
+  - **VRAM:** `~4.6–4.9 GiB` observed GPU memory used (`4,894 MiB` pre-query after model load, `4,923 MiB` post-query; `~2.2 GiB` PyTorch CUDA allocated) on an `8 GiB` NVIDIA GeForce RTX 3070 Laptop GPU when both Qwen and BGE are loaded.
   - **Host RAM:** `~5.2 GiB` RAM + `~1.6 GiB` swap observed on an `8 GiB` WSL2 VM alongside the Docker infrastructure stack. **`16 GiB+` system/WSL2 RAM is recommended** for comfortable day-to-day serving.
-  - **Loopback & Single-User Demo Scope:** `atlasrag serve` binds strictly to loopback (`127.0.0.1`, `localhost`, or `::1`), keeps sessions in page-local browser memory (no login, no persistent chat history), and leaves maintenance operations (`sync`, `recover`, `stop`) CLI-only.
-  - **External Web Search Status:** SearXNG integration is retained in the codebase, but live external Web fallback acceptance (`Sub-6` / `S12-11`) is deferred (`DEFERRED_EXTERNAL_SEARCH_ENVIRONMENT_LIMITATION`).
+  - **Loopback & Single-User Demo Scope:** `atlasrag serve` binds strictly to loopback (`127.0.0.1`, `localhost`, or `::1`), keeps sessions in page-local browser memory (no login, no persistent chat history, no enterprise Domain ACL), and leaves maintenance operations (`sync`, `recover`, `stop`) CLI-only.
+  - **Hosted LLM Charges:** Core retrieval and reranking run offline on local CUDA, but ordinary query construction and answer generation invoke the hosted `DeepSeek` API (`models.deepseek_api_key`) and **may incur provider charges** unless cached in Redis.
+  - **External Web Search Status:** Production SearXNG and Web fallback code (`SearxngSearchProvider`, `SafeHttpFetcher`, `WebEvidenceRunner`) remains active and intact in `src/atlasrag/`, while live external Web fallback acceptance (`Sub-6` / `S12-11`) is explicitly deferred (`DEFERRED_EXTERNAL_SEARCH_ENVIRONMENT_LIMITATION`).
 
 ---
 
 ## 2. Locked Python Dependency Installation
 
-From the repository root:
+From the repository root, run **one** upfront `uv sync --frozen` including every dependency group you need:
 
 ```bash
 # Install core runtime + locked CUDA embedding & reranker dependencies (torch, transformers, huggingface-hub)
 uv sync --frozen --group indexing-embedding
 ```
 
-If your knowledge directory includes Office or PDF files (in addition to `.md` and `.txt`), also include the locked parser groups you need:
+If your knowledge directory includes Office or PDF files (in addition to `.md` and `.txt`), include those parser groups in the **same** `uv sync` call:
 
 ```bash
 # Optional: enable DOCX/XLSX (Docling) and PDF (MinerU) parsing
 uv sync --frozen --group indexing-embedding --group parsing-docling --group parsing-mineru
 ```
+
+> **Important Environment Rule:** After syncing `.venv`, use `uv run --no-sync ...` (or execute `.venv/bin/atlasrag` directly after activating `.venv`) for all subsequent commands. Running a plain `uv run --frozen ...` *without* re-specifying `--group indexing-embedding` (and any parser groups) can trigger `uv` to resynchronize `.venv` and uninstall your optional CUDA/parser dependencies.
 
 ---
 
@@ -69,7 +72,7 @@ make infra-status
 At server startup, `ApplicationComposition.start()` loads both local models strictly offline (`allow_download=False` / `local_files_only=True`). Before starting `atlasrag serve` for the first time on a machine, download the exact pinned revisions into your HuggingFace cache (`~/.cache/huggingface/hub/`):
 
 ```bash
-uv run --frozen --group indexing-embedding python -c '
+uv run --no-sync python -c '
 from huggingface_hub import snapshot_download
 from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION, _ASSETS
 from atlasrag.providers.reranker.bge import BGE_RERANKER_ASSETS, BGE_RERANKER_MODEL_ID, BGE_RERANKER_REVISION
@@ -220,10 +223,10 @@ export LANGSMITH_TRACING=false
 
 ### 7.1 Start `atlasrag serve`
 
-In terminal 1:
+In terminal 1 (using `--no-sync` or `.venv/bin/atlasrag` to preserve your synced optional dependency groups):
 
 ```bash
-uv run --frozen --group indexing-embedding atlasrag serve \
+uv run --no-sync atlasrag serve \
   --config /path/to/atlasrag-runtime.json \
   --host 127.0.0.1 \
   --port 8000
@@ -236,9 +239,9 @@ Startup loads Qwen + BGE onto CUDA (`~10–40s`), acquires the per-UID lock (`~/
 In terminal 2 (after startup completes):
 
 ```bash
-uv run --frozen atlasrag health --live
-uv run --frozen atlasrag health --ready
-uv run --frozen atlasrag status --refresh
+uv run --no-sync atlasrag health --live
+uv run --no-sync atlasrag health --ready
+uv run --no-sync atlasrag status --refresh
 ```
 
 Expected output when healthy:
@@ -251,7 +254,7 @@ Expected output when healthy:
 When you add, modify, or remove files in `knowledge_directory` (or on initial ingestion):
 
 ```bash
-uv run --frozen atlasrag sync
+uv run --no-sync atlasrag sync
 ```
 
 Expected output: `status=SUCCEEDED sync_outcome=SUCCEEDED serving_safety=SAFE_TO_SERVE runtime_mode=SERVING` (exit `0`).
@@ -259,15 +262,15 @@ Expected output: `status=SUCCEEDED sync_outcome=SUCCEEDED serving_safety=SAFE_TO
 If the server starts in or enters `BLOCKED` mode (for example after offline file edits in `knowledge_directory` or after upgrading `part_i.representation_version` from `representation-v1` to `representation-v2`), run:
 
 ```bash
-uv run --frozen atlasrag recover
+uv run --no-sync atlasrag recover
 ```
 
 ### 7.4 Optional CLI Query Check
 
-You can query directly from the CLI (reusing `~/.local/state/atlasrag/cli_session.json` by default, or pass `--new-session`):
+You can query directly from the CLI (reusing `~/.local/state/atlasrag/cli_session.json` by default, or pass `--new-session`). Note that ordinary queries missing the Redis Query Cache invoke `DeepSeek` and may incur API charges:
 
 ```bash
-uv run --frozen atlasrag ask --stream "What does my knowledge base say about telemetry ports?"
+uv run --no-sync atlasrag ask --stream "What does my knowledge base say about telemetry ports?"
 ```
 
 Supported `ask` filter flags: `--file-name`, `--source-type` (`PDF`, `DOCX`, `XLSX`, `MD`, `TXT`), `--sheet-name`, `--session-id`, `--new-session`, `--json`, `--timeout`.
@@ -279,7 +282,7 @@ Supported `ask` filter flags: `--file-name`, `--source-type` (`PDF`, `DOCX`, `XL
 1. Open **`http://127.0.0.1:8000/`** in your local browser.
 2. Confirm the top status bar displays **`Ready`**, **`knowledge_verified: true`**, **`query_cache: ACTIVE`**, and `HEALTHY` dependency badges (`postgres`, `milvus`, `redis`, `embedding`, `reranker`).
    - *Note:* If SearXNG is unavailable or unreachable in a local-only environment, the `searxng` dependency badge may report `UNHEALTHY` while local RAG queries remain `Ready`.
-3. Submit a question (and optional `QueryFilters` under **Optional QueryFilters**).
+3. Submit a question (and optional `QueryFilters` under **Optional QueryFilters**). Note that cache misses invoke the hosted `DeepSeek` API and may incur charges.
 4. Observe live SSE progress (`accepted -> DENSE -> BM25 -> FUSION -> RERANKER -> EVIDENCE -> SUFFICIENCY -> ROUTING -> ANSWER -> final`), reviewed answer text, `[L*]` citation cards, `trace_id`, `cache_status` (`MISS` on first run, `HIT` on exact repeat in the same session), and `elapsed_ms`.
 5. Use **`Cancel`** to abort an in-flight request or **`New Session`** to create an isolated `web_*` session (stored strictly in page-local JavaScript memory; reloading the tab also starts a fresh session).
 
@@ -290,7 +293,7 @@ Supported `ask` filter flags: `--file-name`, `--source-type` (`PDF`, `DOCX`, `XL
 Stop the running server cleanly from terminal 2:
 
 ```bash
-uv run --frozen atlasrag stop
+uv run --no-sync atlasrag stop
 ```
 
 Expected output: `Clean shutdown verified for pid=<pid> instance=<server_instance_id>.` (exit `0`, verifying the post-release `CLEAN_SHUTDOWN` receipt and releasing `runtime.lock`).
