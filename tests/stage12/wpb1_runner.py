@@ -26,6 +26,7 @@ import httpx
 from pydantic import SecretStr
 
 from atlasrag.config.models import RuntimeConfig
+from atlasrag.domain.results import FinalLocalCitation
 from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION
 from atlasrag.providers.reranker.bge import (
     BGE_RERANKER_MODEL_ID,
@@ -1292,7 +1293,7 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
                                     file_name="02_helios_cache_policy.md",
                                     relative_source_path="02_helios_cache_policy.md",
                                     section_path=("Bypass Rules",),
-                                    source_anchor=SourceAnchor(heading="Bypass Rules"),
+                                    source_anchor=None,
                                 ),
                             ),
                         ),
@@ -1315,7 +1316,7 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
                                     file_name="01_helios_overview.md",
                                     relative_source_path="01_helios_overview.md",
                                     section_path=("Telemetry & Ports",),
-                                    source_anchor=SourceAnchor(heading="Telemetry & Ports"),
+                                    source_anchor=None,
                                 ),
                             ),
                         ),
@@ -1344,7 +1345,7 @@ async def coordinator_factory(runtime_config, bus, on_shutdown_settled):
                         AnswerLocalEvidence(
                             citation_id="L1",
                             evidence=LocalEvidence(
-                                evidence_type=EvidenceType.TEXT_PARENT,
+                                evidence_type=EvidenceType.TABLE,
                                 context_id="ctx-helios",
                                 document_id="doc-1",
                                 revision_id="rev-1",
@@ -1632,6 +1633,63 @@ def _verify_canonical_local_citations(
     return [c for c in cites if isinstance(c, dict) and c.get("source_kind") == "LOCAL"]
 
 
+def assert_canonical_local_citation_contract(
+    canonical_local_citations: Sequence[Mapping[str, Any]],
+    *,
+    expected_file_name: str,
+    expected_relative_source_path: str | None = None,
+    expected_evidence_type: str,
+    expect_non_null_source_anchor: bool,
+    expected_anchor_heading: str | None = None,
+) -> list[dict[str, Any]]:
+    """Validate canonical FinalLocalCitation objects against Stage 6/7 contracts."""
+    rel_path = (
+        expected_relative_source_path
+        if expected_relative_source_path is not None
+        else expected_file_name
+    )
+    validated: list[dict[str, Any]] = []
+    for raw in canonical_local_citations:
+        cite = FinalLocalCitation.model_validate(raw)
+        if not re.fullmatch(r"L[1-9][0-9]*", cite.citation_id):
+            raise AssertionError(f"Invalid local citation_id: {cite.citation_id!r}")
+        if cite.evidence_type.value == "TEXT_PARENT" and cite.source_anchor is not None:
+            raise AssertionError(
+                f"TEXT_PARENT local citation must have source_anchor=None: {raw!r}"
+            )
+        if cite.evidence_type.value == "TABLE" and cite.source_anchor is None:
+            raise AssertionError(
+                f"TABLE local citation requires non-null source_anchor: {raw!r}"
+            )
+        validated.append(cite.model_dump(mode="json"))
+
+    matching = [
+        c
+        for c in validated
+        if c["file_name"] == expected_file_name
+        and c["relative_source_path"] == rel_path
+        and c["evidence_type"] == expected_evidence_type
+    ]
+    assert matching, (
+        f"Expected canonical {expected_evidence_type} citation for {expected_file_name!r} "
+        f"({rel_path!r}), got: {canonical_local_citations!r}"
+    )
+    if expect_non_null_source_anchor:
+        assert all(
+            isinstance(c.get("source_anchor"), dict) and bool(c["source_anchor"])
+            for c in matching
+        ), matching
+        if expected_anchor_heading is not None:
+            assert any(
+                c["source_anchor"].get("heading") == expected_anchor_heading
+                for c in matching
+                if isinstance(c.get("source_anchor"), dict)
+            ), matching
+    else:
+        assert all(c.get("source_anchor") is None for c in matching), matching
+    return matching
+
+
 def _verify_canonical_web_citations(
     final_payload: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
@@ -1915,17 +1973,13 @@ def execute_registered_submissions_in_chromium(
                 assert any(
                     "01_helios_overview.md" in c for c in r1["local_citations"]
                 ), r1
-                helios_canon_1 = [
-                    c
-                    for c in r1["canonical_local_citations"]
-                    if c.get("file_name") == "01_helios_overview.md"
-                ]
-                assert helios_canon_1, r1
-                assert any(
-                    isinstance(c.get("source_anchor"), dict)
-                    and c["source_anchor"].get("heading")
-                    for c in helios_canon_1
-                ), helios_canon_1
+                assert_canonical_local_citation_contract(
+                    r1["canonical_local_citations"],
+                    expected_file_name="01_helios_overview.md",
+                    expected_evidence_type="TABLE",
+                    expect_non_null_source_anchor=True,
+                    expected_anchor_heading="Telemetry & Ports",
+                )
                 assert any("Telemetry & Ports" in c for c in r1["local_citations"]), r1
                 assert r1["attempt_delta"] >= 1, r1
                 assert all(
@@ -1965,14 +2019,16 @@ def execute_registered_submissions_in_chromium(
                 assert any(
                     "03_aurora_scheduler_notes.txt" in c for c in r2["local_citations"]
                 ), r2
-                txt_canon = [
-                    c
+                assert any(
+                    c.get("file_name") == "01_helios_overview.md"
                     for c in r2["canonical_local_citations"]
-                    if c.get("file_name") == "03_aurora_scheduler_notes.txt"
-                ]
-                assert txt_canon and all(
-                    c.get("source_anchor") is None for c in txt_canon
-                ), txt_canon
+                ), r2["canonical_local_citations"]
+                assert_canonical_local_citation_contract(
+                    r2["canonical_local_citations"],
+                    expected_file_name="03_aurora_scheduler_notes.txt",
+                    expected_evidence_type="TEXT_PARENT",
+                    expect_non_null_source_anchor=False,
+                )
                 for item_text in r2["local_citations"]:
                     if "03_aurora_scheduler_notes.txt" in item_text:
                         assert (
@@ -2084,11 +2140,14 @@ def execute_registered_submissions_in_chromium(
                 assert any(
                     "01_helios_overview.md" in c for c in r4["local_citations"]
                 ), r4
-                assert any(
-                    c.get("file_name") == "01_helios_overview.md"
-                    and c.get("source_anchor")
-                    for c in r4["canonical_local_citations"]
-                ), r4["canonical_local_citations"]
+                assert_canonical_local_citation_contract(
+                    r4["canonical_local_citations"],
+                    expected_file_name="01_helios_overview.md",
+                    expected_evidence_type="TABLE",
+                    expect_non_null_source_anchor=True,
+                    expected_anchor_heading="Telemetry & Ports",
+                )
+                assert any("Telemetry & Ports" in c for c in r4["local_citations"]), r4
                 assert_no_unexpected_web_invocation(
                     r4, observed_events=ipc.call("status").get("observed_events", [])
                 )
@@ -2308,11 +2367,17 @@ def execute_registered_submissions_in_chromium(
                 assert any(
                     "02_helios_cache_policy.md" in c for c in r8["local_citations"]
                 ), r8
-                assert any(
-                    c.get("file_name") == "02_helios_cache_policy.md"
-                    and c.get("source_anchor")
-                    for c in r8["canonical_local_citations"]
-                ), r8["canonical_local_citations"]
+                assert_canonical_local_citation_contract(
+                    r8["canonical_local_citations"],
+                    expected_file_name="02_helios_cache_policy.md",
+                    expected_evidence_type="TEXT_PARENT",
+                    expect_non_null_source_anchor=False,
+                )
+                for item_text in r8["local_citations"]:
+                    if "02_helios_cache_policy.md" in item_text:
+                        assert (
+                            "Page " not in item_text and "Heading:" not in item_text
+                        ), item_text
                 assert r8["attempt_delta"] >= 1, r8
                 assert_no_unexpected_web_invocation(
                     r8, observed_events=ipc.call("status").get("observed_events", [])

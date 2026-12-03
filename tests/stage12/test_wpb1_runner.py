@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 import atlasrag.runtime.ownership as ownership_module
 from atlasrag._canonical import canonical_sha256
@@ -99,6 +99,7 @@ from stage12.wpb1_runner import (
     GuardIpcClient,
     _render_server_child_script,
     _unused_port,
+    assert_canonical_local_citation_contract,
     assert_no_unexpected_web_invocation,
     build_frozen_manifest,
     build_live_startup_diagnostics,
@@ -1646,6 +1647,28 @@ def test_wpb1_full_runner_mock_transport_chromium_8_submissions(tmp_path: Path) 
     assert report["admitted_attempts"] == 8
     assert report["settled_attempts"] == 8
     assert report["unresolved_admissions"] == []
+    report_by_id = {sc["submission_id"]: sc for sc in report["scenarios"]}
+    assert (
+        report_by_id["Sub-1"]["canonical_local_citations"][0]["evidence_type"]
+        == "TABLE"
+    )
+    assert (
+        report_by_id["Sub-1"]["canonical_local_citations"][0]["source_anchor"][
+            "heading"
+        ]
+        == "Telemetry & Ports"
+    )
+    assert (
+        report_by_id["Sub-8"]["canonical_local_citations"][0]["file_name"]
+        == "02_helios_cache_policy.md"
+    )
+    assert (
+        report_by_id["Sub-8"]["canonical_local_citations"][0]["evidence_type"]
+        == "TEXT_PARENT"
+    )
+    assert (
+        report_by_id["Sub-8"]["canonical_local_citations"][0]["source_anchor"] is None
+    )
 
     serialized_report = json.dumps({"results": results, "diag": diag, "report": report})
     assert secret_marker not in serialized_report
@@ -2307,3 +2330,122 @@ def test_f12_final_01_formal_live_entry_config_and_child_parity(tmp_path: Path) 
     )
     isolated_claim_dir = default_live_claim_dir({"XDG_STATE_HOME": str(claim_root)})
     assert not isolated_claim_dir.exists()
+
+
+def test_f12_final_02_canonical_local_citation_contract_validation() -> None:
+    """F12-FINAL-02: TEXT_PARENT accepts source_anchor=None; wrong doc/type/fabricated anchor fail."""
+    sub8_valid = [
+        {
+            "citation_id": "L1",
+            "source_kind": "LOCAL",
+            "file_name": "02_helios_cache_policy.md",
+            "relative_source_path": "02_helios_cache_policy.md",
+            "evidence_type": "TEXT_PARENT",
+            "source_anchor": None,
+        },
+        {
+            "citation_id": "L2",
+            "source_kind": "LOCAL",
+            "file_name": "02_helios_cache_policy.md",
+            "relative_source_path": "02_helios_cache_policy.md",
+            "evidence_type": "TEXT_PARENT",
+            "source_anchor": None,
+        },
+    ]
+    matched = assert_canonical_local_citation_contract(
+        sub8_valid,
+        expected_file_name="02_helios_cache_policy.md",
+        expected_evidence_type="TEXT_PARENT",
+        expect_non_null_source_anchor=False,
+    )
+    assert len(matched) == 2
+
+    sub1_valid_table = [
+        {
+            "citation_id": "L1",
+            "source_kind": "LOCAL",
+            "file_name": "01_helios_overview.md",
+            "relative_source_path": "01_helios_overview.md",
+            "evidence_type": "TABLE",
+            "source_anchor": {
+                "page_number": None,
+                "heading": "Telemetry & Ports",
+                "sheet_name": None,
+                "cell_range": None,
+            },
+        }
+    ]
+    matched_table = assert_canonical_local_citation_contract(
+        sub1_valid_table,
+        expected_file_name="01_helios_overview.md",
+        expected_evidence_type="TABLE",
+        expect_non_null_source_anchor=True,
+        expected_anchor_heading="Telemetry & Ports",
+    )
+    assert len(matched_table) == 1
+
+    # Fabricated non-null source_anchor on TEXT_PARENT must fail.
+    with pytest.raises(AssertionError, match="source_anchor=None"):
+        assert_canonical_local_citation_contract(
+            [
+                {
+                    **sub8_valid[0],
+                    "source_anchor": {"heading": "Bypass Rules"},
+                }
+            ],
+            expected_file_name="02_helios_cache_policy.md",
+            expected_evidence_type="TEXT_PARENT",
+            expect_non_null_source_anchor=False,
+        )
+
+    # Wrong document / wrong relative_source_path must fail.
+    with pytest.raises(AssertionError, match="Expected canonical TEXT_PARENT"):
+        assert_canonical_local_citation_contract(
+            [
+                {
+                    **sub8_valid[0],
+                    "file_name": "01_helios_overview.md",
+                    "relative_source_path": "01_helios_overview.md",
+                }
+            ],
+            expected_file_name="02_helios_cache_policy.md",
+            expected_evidence_type="TEXT_PARENT",
+            expect_non_null_source_anchor=False,
+        )
+    with pytest.raises(AssertionError, match="Expected canonical TEXT_PARENT"):
+        assert_canonical_local_citation_contract(
+            [
+                {
+                    **sub8_valid[0],
+                    "relative_source_path": "nested/02_helios_cache_policy.md",
+                }
+            ],
+            expected_file_name="02_helios_cache_policy.md",
+            expected_evidence_type="TEXT_PARENT",
+            expect_non_null_source_anchor=False,
+        )
+
+    # Invalid / missing evidence_type or fabricated extra field must fail.
+    with pytest.raises(ValidationError):
+        assert_canonical_local_citation_contract(
+            [{**sub8_valid[0], "evidence_type": "NOT_A_TYPE"}],
+            expected_file_name="02_helios_cache_policy.md",
+            expected_evidence_type="TEXT_PARENT",
+            expect_non_null_source_anchor=False,
+        )
+    with pytest.raises(ValidationError):
+        assert_canonical_local_citation_contract(
+            [{**sub8_valid[0], "fabricated_field": "x"}],
+            expected_file_name="02_helios_cache_policy.md",
+            expected_evidence_type="TEXT_PARENT",
+            expect_non_null_source_anchor=False,
+        )
+
+    # TABLE citation with missing source_anchor must fail cleanly.
+    with pytest.raises(AssertionError, match="requires non-null source_anchor"):
+        assert_canonical_local_citation_contract(
+            [{**sub1_valid_table[0], "source_anchor": None}],
+            expected_file_name="01_helios_overview.md",
+            expected_evidence_type="TABLE",
+            expect_non_null_source_anchor=True,
+        )

@@ -27,6 +27,7 @@ from stage12.wpb1_runner import (
     _unused_port,
     _verify_canonical_local_citations,
     _verify_canonical_web_citations,
+    assert_canonical_local_citation_contract,
     assert_no_unexpected_web_invocation,
     serialize_production_observation,
 )
@@ -1411,6 +1412,12 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     loc_cites = _verify_canonical_local_citations(
                                         sse["final"]
                                     )
+                                    loc_items = [
+                                        t.strip()
+                                        for t in page.locator(
+                                            "#local-citations-list li"
+                                        ).all_text_contents()
+                                    ]
                                     web_cites = _verify_canonical_web_citations(
                                         sse["final"]
                                     )
@@ -1430,6 +1437,8 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                         "answer_text": ans,
                                         "mock_calls_delta": len(mock_transport.calls)
                                         - calls_before,
+                                        "local_citations": loc_items,
+                                        "canonical_local_citations": loc_cites,
                                         "local_citation_files": [
                                             c.get("file_name") for c in loc_cites
                                         ],
@@ -1455,9 +1464,12 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     "9443" in r1["answer_text"]
                                     and "Sunday 02:00 UTC" in r1["answer_text"]
                                 )
-                                assert (
-                                    "01_helios_overview.md"
-                                    in r1["local_citation_files"]
+                                assert_canonical_local_citation_contract(
+                                    r1["canonical_local_citations"],
+                                    expected_file_name="01_helios_overview.md",
+                                    expected_evidence_type="TABLE",
+                                    expect_non_null_source_anchor=True,
+                                    expected_anchor_heading="Telemetry & Ports",
                                 )
 
                                 r2, t2 = _run_sub(page_a, "Sub-2", t1)
@@ -1469,9 +1481,11 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     "01_helios_overview.md"
                                     in r2["local_citation_files"]
                                 )
-                                assert (
-                                    "03_aurora_scheduler_notes.txt"
-                                    in r2["local_citation_files"]
+                                assert_canonical_local_citation_contract(
+                                    r2["canonical_local_citations"],
+                                    expected_file_name="03_aurora_scheduler_notes.txt",
+                                    expected_evidence_type="TEXT_PARENT",
+                                    expect_non_null_source_anchor=False,
                                 )
 
                                 r3, _t3 = _run_sub(page_a, "Sub-3", t2)
@@ -1492,6 +1506,13 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 assert (
                                     "9443" in r4["answer_text"]
                                     and "Sunday 02:00 UTC" in r4["answer_text"]
+                                )
+                                assert_canonical_local_citation_contract(
+                                    r4["canonical_local_citations"],
+                                    expected_file_name="01_helios_overview.md",
+                                    expected_evidence_type="TABLE",
+                                    expect_non_null_source_anchor=True,
+                                    expected_anchor_heading="Telemetry & Ports",
                                 )
 
                                 r5, t5 = _run_sub(page_b, "Sub-5", t4)
@@ -1568,7 +1589,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 )
 
                                 # Sub-8: Recovery after Sub-7 cancel
-                                r8, _t8 = _run_sub(page_b, "Sub-8", t7)
+                                r8, t8 = _run_sub(page_b, "Sub-8", t7)
                                 assert r8["runtime_state"] == "Completed"
                                 assert r8["cache_status"] == "MISS"
                                 for tok in (
@@ -1577,10 +1598,28 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     "X-Helios-Bypass: 1",
                                 ):
                                     assert tok in r8["answer_text"], (tok, r8)
-                                assert (
-                                    "02_helios_cache_policy.md"
-                                    in r8["local_citation_files"]
+                                assert_canonical_local_citation_contract(
+                                    r8["canonical_local_citations"],
+                                    expected_file_name="02_helios_cache_policy.md",
+                                    expected_evidence_type="TEXT_PARENT",
+                                    expect_non_null_source_anchor=False,
                                 )
+                                for item_text in r8["local_citations"]:
+                                    if "02_helios_cache_policy.md" in item_text:
+                                        assert (
+                                            "Page " not in item_text
+                                            and "Heading:" not in item_text
+                                        ), item_text
+                                sub8_events = [
+                                    ev
+                                    for ev in observed_events
+                                    if ev.get("invocation_id") == t8
+                                ]
+                                assert any(
+                                    ev.get("stage") == "ANSWER"
+                                    and ev.get("status") == "SUCCESS"
+                                    for ev in sub8_events
+                                ), sub8_events
 
                                 assert len(mock_transport.calls) == 8, (
                                     mock_transport.calls
