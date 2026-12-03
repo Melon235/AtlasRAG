@@ -1,5 +1,5 @@
 /**
- * AtlasRAG Lightweight Web Demo (vanilla ES module).
+ * AtlasRAG Knowledge Workbench (vanilla ES module).
  *
  * Page-local in-memory session ownership only; no sessionStorage/localStorage,
  * no innerHTML/eval, no control-plane access, no history-aware RAG context.
@@ -35,6 +35,66 @@ export const ALLOWED_PROGRESS_STATUSES = Object.freeze({
   SUFFICIENCY: new Set(["SUFFICIENT", "INSUFFICIENT", "AMBIGUOUS", "UNAVAILABLE"]),
   ROUTING: new Set(["ANSWER", "RETRY_LOCAL", "WEB"]),
   ANSWER: new Set(["SUCCESS", "SAFE_FAILURE"]),
+});
+
+const ZH = Object.freeze({
+  Idle: "待提问",
+  "Query in progress": "查询中",
+  Completed: "已完成",
+  Failed: "查询失败",
+  Cancelled: "已取消",
+  Ready: "运行就绪",
+  "Not Ready": "尚未就绪",
+  Disconnected: "连接中断",
+  Blocked: "运行受阻",
+  Maintenance: "维护中",
+  "Shutting down": "正在关闭",
+  STARTING: "正在启动",
+  UNKNOWN: "状态未知",
+  ACCEPTED: "请求已受理",
+  DENSE: "向量检索",
+  BM25: "BM25 关键词检索",
+  FUSION: "融合排序",
+  RERANKER: "证据重排序",
+  EVIDENCE: "原文证据扩展",
+  SUFFICIENCY: "证据充分性",
+  ROUTING: "查询路由",
+  ANSWER: "回答审阅",
+  FINAL: "已返回审阅后的回答",
+  CACHE_RETURN: "返回会话缓存",
+  ERROR: "执行失败",
+  INTERRUPTED: "连接提前结束",
+  CANCELLED: "浏览器已取消请求",
+  OK: "完成",
+  EMPTY: "无结果",
+  UNAVAILABLE: "不可用",
+  DEGRADED: "降级",
+  SUFFICIENT: "充分",
+  INSUFFICIENT: "不足",
+  AMBIGUOUS: "存在歧义",
+  ANSWER_ROUTE: "生成回答",
+  RETRY_LOCAL: "补充本地检索",
+  WEB: "转入网页检索",
+  SUCCESS: "通过",
+  SAFE_FAILURE: "安全退出",
+  HEALTHY: "正常",
+});
+
+const TRACE_LABELS = Object.freeze({
+  ACCEPTED: "Query accepted",
+  DENSE: "Dense retrieval",
+  BM25: "BM25 retrieval",
+  FUSION: "Rank fusion",
+  RERANKER: "Evidence reranking",
+  EVIDENCE: "Canonical evidence expansion",
+  SUFFICIENCY: "Evidence sufficiency",
+  ROUTING: "Query routing",
+  ANSWER: "Answer review",
+  FINAL: "Reviewed answer returned",
+  CACHE_RETURN: "Returned from session cache",
+  ERROR: "Execution failed",
+  INTERRUPTED: "Stream closed early",
+  CANCELLED: "Browser cancelled the request",
 });
 
 const LOCAL_CITATION_RE = /^L[1-9][0-9]*$/;
@@ -724,22 +784,23 @@ export function renderMarkdownInto(
   }
 }
 
-export function formatSourceAnchorParts(anchor) {
+export function formatSourceAnchorParts(anchor, locale = "en") {
+  const zh = locale === "zh-CN";
   if (!isPlainObject(anchor)) {
     return [];
   }
   const parts = [];
   if (Number.isInteger(anchor.page_number) && anchor.page_number >= 1) {
-    parts.push(`Page ${anchor.page_number}`);
+    parts.push(zh ? `第 ${anchor.page_number} 页` : `Page ${anchor.page_number}`);
   }
   if (typeof anchor.heading === "string" && anchor.heading.trim()) {
-    parts.push(`Heading: ${anchor.heading}`);
+    parts.push(`${zh ? "标题" : "Heading"}: ${anchor.heading}`);
   }
   if (typeof anchor.sheet_name === "string" && anchor.sheet_name.trim()) {
-    parts.push(`Sheet: ${anchor.sheet_name}`);
+    parts.push(`${zh ? "工作表" : "Sheet"}: ${anchor.sheet_name}`);
   }
   if (typeof anchor.cell_range === "string" && anchor.cell_range.trim()) {
-    parts.push(`Range: ${anchor.cell_range}`);
+    parts.push(`${zh ? "单元格" : "Range"}: ${anchor.cell_range}`);
   }
   return parts;
 }
@@ -747,7 +808,10 @@ export function formatSourceAnchorParts(anchor) {
 /**
  * Render Local and Web citation lists safely using DOM nodes & textContent.
  */
-export function renderCitationsInto(localListEl, webListEl, citations = [], doc = document) {
+export function renderCitationsInto(
+  localListEl, webListEl, citations = [], doc = document, locale = "en"
+) {
+  const zh = locale === "zh-CN";
   localListEl.textContent = "";
   webListEl.textContent = "";
 
@@ -761,10 +825,24 @@ export function renderCitationsInto(localListEl, webListEl, citations = [], doc 
     }
   }
 
+  const addTitle = (li, citationId, label) => {
+    li.setAttribute("tabindex", "-1");
+    const title = doc.createElement("div");
+    title.className = "citation-title";
+    const badge = doc.createElement("code");
+    badge.className = "citation-id";
+    badge.textContent = citationId;
+    title.appendChild(badge);
+    const name = doc.createElement("span");
+    name.textContent = label;
+    title.appendChild(name);
+    li.appendChild(title);
+  };
+
   if (localItems.length === 0) {
     const empty = doc.createElement("li");
     empty.className = "muted-meta";
-    empty.textContent = "No local citations in this response.";
+    empty.textContent = zh ? "暂无本地引用。" : "No local citations in this response.";
     localListEl.appendChild(empty);
   } else {
     for (const item of localItems) {
@@ -772,17 +850,17 @@ export function renderCitationsInto(localListEl, webListEl, citations = [], doc 
       li.className = "citation-item";
       li.id = `cite-${item.citation_id}`;
 
-      const title = doc.createElement("div");
-      title.className = "citation-title";
-      title.textContent = `[${item.citation_id}] ${item.file_name}`;
-      li.appendChild(title);
+      addTitle(li, item.citation_id, item.file_name);
 
       const pathLine = doc.createElement("div");
       pathLine.className = "citation-meta";
-      pathLine.textContent = `Path: ${item.relative_source_path} | Type: ${item.evidence_type}`;
+      pathLine.textContent = item.evidence_type;
+      if (item.relative_source_path !== item.file_name) {
+        pathLine.textContent += ` · ${item.relative_source_path}`;
+      }
       li.appendChild(pathLine);
 
-      const anchorParts = formatSourceAnchorParts(item.source_anchor);
+      const anchorParts = formatSourceAnchorParts(item.source_anchor, locale);
       if (anchorParts.length > 0) {
         const anchorLine = doc.createElement("div");
         anchorLine.className = "citation-meta";
@@ -797,7 +875,7 @@ export function renderCitationsInto(localListEl, webListEl, citations = [], doc 
   if (webItems.length === 0) {
     const empty = doc.createElement("li");
     empty.className = "muted-meta";
-    empty.textContent = "No Web citations in this response.";
+    empty.textContent = zh ? "暂无网页引用。" : "No Web citations in this response.";
     webListEl.appendChild(empty);
   } else {
     for (const item of webItems) {
@@ -805,10 +883,7 @@ export function renderCitationsInto(localListEl, webListEl, citations = [], doc 
       li.className = "citation-item";
       li.id = `cite-${item.citation_id}`;
 
-      const title = doc.createElement("div");
-      title.className = "citation-title";
-      title.textContent = `[${item.citation_id}] ${item.title}`;
-      li.appendChild(title);
+      addTitle(li, item.citation_id, item.title);
 
       const meta = doc.createElement("div");
       meta.className = "citation-meta";
@@ -824,7 +899,7 @@ export function renderCitationsInto(localListEl, webListEl, citations = [], doc 
         link.textContent = safeUrl;
         meta.appendChild(link);
       } else {
-        meta.textContent = `${item.domain} — [unsafe URL blocked]`;
+        meta.textContent = `${item.domain} · ${zh ? "已阻止不安全的链接" : "[unsafe URL blocked]"}`;
       }
       li.appendChild(meta);
       webListEl.appendChild(li);
@@ -933,6 +1008,37 @@ export function createDemoController(deps = {}) {
   let disposed = false;
   let recentTurns = [];
   let currentQueryState = "Idle";
+  let queryStateClass = "status-idle";
+  let locale = deps.locale ?? "en";
+  let statusSnapshot = null;
+  let activeQuestion = "";
+  let latestCitations = [];
+  let progressItems = [];
+  let banner = { en: "", zh: "", kind: "info" };
+  let currentCacheStatus = null;
+
+  const message = (en, zh) => locale === "zh-CN" ? zh : en;
+  const labelFor = (key) =>
+    locale === "zh-CN" && Object.hasOwn(ZH, key) ? ZH[key] : key;
+
+  const renderEmptyAnswer = () => {
+    if (!elements.answerBody) return;
+    const prompts = {
+      "Query in progress": [
+        "The reviewed answer will appear when execution completes.",
+        "执行完成后，此处会显示审阅后的回答。",
+      ],
+      Failed: ["This query returned no answer.", "本次查询未返回回答。"],
+      Cancelled: ["You can submit another question.", "可以继续提交新问题。"],
+      Idle: [
+        "Submit a question to read the reviewed answer and inspect its citations.",
+        "提交问题后，可在此阅读回答并查看引用。",
+      ],
+    };
+    const [en, zh] = prompts[currentQueryState] ?? prompts.Idle;
+    elements.answerBody.className = "answer-body empty-state";
+    elements.answerBody.textContent = message(en, zh);
+  };
 
   const syncButtons = () => {
     if (!elements.submitBtn || !elements.cancelBtn) {
@@ -949,10 +1055,10 @@ export function createDemoController(deps = {}) {
     }
     if (elements.formHint) {
       if (!runtimeState.canQuery) {
-        elements.formHint.textContent = runtimeState.detail;
+        elements.formHint.textContent = runtimeNotice();
       } else if (!sessionId) {
         elements.formHint.textContent =
-          "A server-issued session will be created automatically on submit.";
+          message("A session is created when you submit.", "提交问题时会创建会话。");
       } else {
         elements.formHint.textContent = "";
       }
@@ -961,90 +1067,114 @@ export function createDemoController(deps = {}) {
 
   const renderSessionDisplay = () => {
     if (elements.sessionIdDisplay) {
-      elements.sessionIdDisplay.textContent = sessionId ?? "none";
+      elements.sessionIdDisplay.textContent = sessionId ?? "—";
     }
   };
 
   const setQueryStateBadge = (label, cssClass) => {
     currentQueryState = label;
+    queryStateClass = cssClass;
     if (elements.queryStateBadge) {
-      elements.queryStateBadge.textContent = label;
+      elements.queryStateBadge.textContent = labelFor(label);
       elements.queryStateBadge.className = `status-pill ${cssClass}`;
+      elements.queryStateBadge.setAttribute("data-state", label);
     }
+    if (label !== "Completed") renderEmptyAnswer();
   };
 
-  const showBanner = (text, kind = "info") => {
-    if (!elements.invocationBanner) {
-      return;
-    }
-    if (!text) {
-      elements.invocationBanner.hidden = true;
-      elements.invocationBanner.textContent = "";
-      elements.invocationBanner.className = "banner";
-      return;
-    }
-    elements.invocationBanner.hidden = false;
+  const showBanner = (en, kind = "info", zh = en) => {
+    banner = { en, zh, kind };
+    if (!elements.invocationBanner) return;
+    const text = message(en, zh);
+    elements.invocationBanner.hidden = !text;
     elements.invocationBanner.textContent = text;
     elements.invocationBanner.className = `banner banner-${kind}`;
   };
 
   const setCacheNote = (cacheStatus) => {
-    if (!elements.cacheNote) {
-      return;
-    }
-    if (cacheStatus === "HIT") {
-      elements.cacheNote.hidden = false;
-      elements.cacheNote.textContent =
-        "Cache HIT: validated FinalResponse served from Redis Query Cache (retrieval and generation stages skipped).";
-    } else if (cacheStatus === "MISS") {
-      elements.cacheNote.hidden = false;
-      elements.cacheNote.textContent =
-        "Lookup MISS: executed RAG pipeline (Redis stores only eligible local-only answers; Web-invoked/degraded results stay uncached).";
-    } else if (cacheStatus === "BYPASSED") {
-      elements.cacheNote.hidden = false;
-      elements.cacheNote.textContent =
-        "Cache BYPASSED: Query Cache skipped (time-sensitive query, Redis unavailable, or freshness barrier active).";
-    } else {
-      elements.cacheNote.hidden = true;
-      elements.cacheNote.textContent = "";
-    }
+    currentCacheStatus = cacheStatus;
+    elements.cacheStatusDisplay?.setAttribute("data-cache", cacheStatus ?? "");
+    if (!elements.cacheNote) return;
+    const notes = {
+      HIT: ["Returned the reviewed answer from this session’s cache.",
+        "已从当前会话缓存返回审阅后的回答。"],
+      BYPASSED: ["The query ran with the session cache bypassed.", "本次查询绕过了会话缓存。"],
+    };
+    const note = notes[cacheStatus];
+    elements.cacheNote.hidden = !note;
+    elements.cacheNote.textContent = note ? message(...note) : "";
   };
 
-  const appendProgressItem = (text) => {
-    if (!elements.progressList) {
-      return;
-    }
-    if (elements.progressList.children.length >= MAX_PROGRESS_ITEMS) {
-      elements.progressList.removeChild(elements.progressList.firstElementChild);
-    }
+  const addTimelineRow = ({ stage, detail, attempt, degraded, tone }) => {
+    if (!elements.progressList) return;
     const li = doc.createElement("li");
-    li.textContent = text;
+    li.setAttribute("data-stage", stage);
+    if (tone) li.setAttribute("data-tone", tone);
+    const title = doc.createElement("strong");
+    title.textContent = message(TRACE_LABELS[stage], labelFor(stage));
+    li.appendChild(title);
+    const status = detail === "ANSWER" ? message("ANSWER", labelFor("ANSWER_ROUTE"))
+      : labelFor(detail);
+    const parts = [
+      status,
+      attempt > 1 ? message(`Attempt ${attempt}`, `第 ${attempt} 次`) : null,
+      degraded && detail !== "DEGRADED" ? labelFor("DEGRADED") : null,
+    ].filter(Boolean);
+    if (parts.length) li.appendChild(doc.createTextNode(` · ${parts.join(" · ")}`));
     elements.progressList.appendChild(li);
+  };
+
+  const appendProgressItem = (stage, data = {}) => {
+    const item = { stage, ...data };
+    if (progressItems.length >= MAX_PROGRESS_ITEMS) {
+      progressItems.shift();
+      if (elements.progressList) {
+        elements.progressList.removeChild(elements.progressList.firstElementChild);
+      }
+    }
+    progressItems.push(item);
+    addTimelineRow(item);
+    if (elements.traceEmpty) elements.traceEmpty.hidden = true;
+  };
+
+  const renderHistory = () => {
+    if (!elements.recentTurnsBody) return;
+    elements.recentTurnsBody.textContent = "";
+    if (recentTurns.length === 0) {
+      const empty = doc.createElement("li");
+      empty.className = "meta";
+      empty.textContent = message("No queries on this page yet.", "当前页面暂无查询。");
+      elements.recentTurnsBody.appendChild(empty);
+    }
+    for (const turn of recentTurns) {
+      const li = doc.createElement("li");
+      const query = doc.createElement("span");
+      query.textContent = turn.queryPreview;
+      li.appendChild(query);
+      const meta = doc.createElement("small");
+      meta.textContent = [
+        labelFor(turn.state),
+        turn.cacheStatus,
+        turn.sessionId !== sessionId ? message("Earlier session", "先前会话") : null,
+      ].filter(Boolean).join(" · ");
+      li.appendChild(meta);
+      elements.recentTurnsBody.appendChild(li);
+    }
   };
 
   const recordTurn = (entry) => {
     recentTurns = [entry, ...recentTurns].slice(0, MAX_RECENT_TURNS);
-    if (!elements.recentTurnsBody) {
-      return;
-    }
-    elements.recentTurnsBody.textContent = "";
-    for (const turn of recentTurns) {
-      const tr = doc.createElement("tr");
-      for (const cellText of [
-        turn.state,
-        turn.sessionId,
-        turn.cacheStatus ?? "—",
-        turn.elapsedMs !== null && turn.elapsedMs !== undefined
-          ? `${turn.elapsedMs.toFixed(1)} ms`
-          : "—",
-        turn.traceId ?? "—",
-        turn.queryPreview,
-      ]) {
-        const td = doc.createElement("td");
-        td.textContent = cellText;
-        tr.appendChild(td);
-      }
-      elements.recentTurnsBody.appendChild(tr);
+    renderHistory();
+  };
+
+  const renderEvidence = (citations) => {
+    latestCitations = citations;
+    if (!elements.localCitationsList || !elements.webCitationsList) return;
+    renderCitationsInto(
+      elements.localCitationsList, elements.webCitationsList, citations, doc, locale
+    );
+    if (elements.webCitationsGroup) {
+      elements.webCitationsGroup.hidden = !citations.some((item) => item.source_kind === "WEB");
     }
   };
 
@@ -1067,19 +1197,45 @@ export function createDemoController(deps = {}) {
               ? "dep-unavailable"
               : "dep-unknown";
       span.className = `dep-pill ${cls}`;
-      span.textContent = `${name}: ${health}`;
+      span.textContent = `${name} · ${labelFor(health)}`;
       elements.dependenciesRow.appendChild(span);
     }
   };
 
+  const runtimeNotice = () => {
+    const notices = {
+      Disconnected: "本地服务连接中断，正在定期尝试重连。",
+      Blocked: "知识状态需要检查。请使用 CLI 执行 atlasrag recover。",
+      "Not Ready": "服务暂不可用，等待知识状态校验。",
+      Maintenance: "服务正在维护，恢复就绪后可继续查询。",
+      "Shutting down": "服务正在关闭，请重新运行 atlasrag serve 后查询。",
+      STARTING: "服务正在启动。",
+      UNKNOWN: "暂时无法确认服务状态。",
+    };
+    return message(runtimeState.detail, notices[runtimeState.label] ?? runtimeState.detail);
+  };
+
   const applyRuntimeStatus = (statusPayload) => {
+    statusSnapshot = statusPayload;
     runtimeState = classifyRuntimeState(statusPayload);
     if (elements.runtimeBadge) {
-      elements.runtimeBadge.textContent = runtimeState.label;
+      elements.runtimeBadge.textContent = labelFor(runtimeState.label);
+      elements.runtimeBadge.setAttribute("data-state", runtimeState.key);
+      elements.runtimeBadge.title = runtimeNotice();
       elements.runtimeBadge.className = `status-pill ${runtimeState.cssClass}`;
     }
     if (elements.runtimeDetail) {
-      elements.runtimeDetail.textContent = runtimeState.detail;
+      elements.runtimeDetail.textContent = statusPayload
+        ? [
+          statusPayload.mode,
+          statusPayload.query_cache && message(
+            `Cache ${statusPayload.query_cache}`, `查询缓存 ${statusPayload.query_cache}`
+          ),
+          Number.isInteger(statusPayload.active_queries) && message(
+            `Active queries ${statusPayload.active_queries}`, `执行中 ${statusPayload.active_queries}`
+          ),
+        ].filter((part) => part !== undefined && part !== false).join(" · ")
+        : runtimeNotice();
     }
     renderDependencies(statusPayload?.dependencies ?? null);
     syncButtons();
@@ -1092,19 +1248,10 @@ export function createDemoController(deps = {}) {
     if (elements.elapsedMsDisplay) elements.elapsedMsDisplay.textContent = "—";
     setCacheNote(null);
     showBanner("");
+    progressItems = [];
     if (elements.progressList) elements.progressList.textContent = "";
-    if (elements.answerBody) {
-      elements.answerBody.className = "answer-body empty-state";
-      elements.answerBody.textContent = "Submit a question to view the reviewed answer.";
-    }
-    if (elements.localCitationsList && elements.webCitationsList) {
-      renderCitationsInto(
-        elements.localCitationsList,
-        elements.webCitationsList,
-        [],
-        doc
-      );
-    }
+    if (elements.traceEmpty) elements.traceEmpty.hidden = false;
+    renderEvidence([]);
   };
 
   const runSerializedSessionOp = (fn) => {
@@ -1194,6 +1341,7 @@ export function createDemoController(deps = {}) {
         sessionId = created.session_id;
         sessionEpoch += 1;
         renderSessionDisplay();
+        renderHistory();
         syncButtons();
         return sessionId;
       }
@@ -1362,7 +1510,6 @@ export function createDemoController(deps = {}) {
     if (!queryInFlight) {
       return;
     }
-    const cancellingSeq = activeInvocationSeq;
     // Advance ownership immediately so any delayed completion/error from the
     // aborted invocation is ignored cleanly.
     invocationSeq += 1;
@@ -1375,19 +1522,18 @@ export function createDemoController(deps = {}) {
     }
     setQueryStateBadge("Cancelled", "status-cancelled");
     showBanner(
-      "Cancelled in browser (invocation #" +
-        cancellingSeq +
-        "). Server disconnect supervision is cancelling and settling protected runtime resources; GPU and database work are not confirmed settled at abort time.",
-      "warn"
+      "Cancelled in the browser. Server resources are not confirmed settled yet.",
+      "warn",
+      "浏览器已取消请求，服务端仍在确认资源是否已释放。"
     );
-    appendProgressItem("CANCELLED: browser AbortController aborted request stream");
+    appendProgressItem("CANCELLED", { tone: "warn" });
     recordTurn({
       state: "Cancelled",
       sessionId: sessionId ?? "none",
       cacheStatus: null,
       elapsedMs: null,
       traceId: elements.traceIdDisplay?.textContent || "—",
-      queryPreview: (elements.queryInput?.value ?? "").slice(0, 48),
+      queryPreview: activeQuestion.slice(0, 72),
     });
     syncButtons();
   };
@@ -1417,7 +1563,8 @@ export function createDemoController(deps = {}) {
 
     resetInvocationView();
     setQueryStateBadge("Query in progress", "status-progress");
-    showBanner("Admitting query to local AtlasRAG server...", "info");
+    activeQuestion = rawQuery;
+    showBanner("Submitting to the local runtime…", "info", "正在提交至本地服务…");
     syncButtons();
 
     const isOwner = (expectedEpoch) =>
@@ -1443,9 +1590,9 @@ export function createDemoController(deps = {}) {
           elements.elapsedMsDisplay.textContent = `${fin.elapsed_ms.toFixed(1)} ms`;
         }
         setCacheNote(fin.cache_status);
-        appendProgressItem(
-          `FINAL: cache_status=${fin.cache_status} elapsed=${fin.elapsed_ms.toFixed(1)} ms`
-        );
+        appendProgressItem(fin.cache_status === "HIT" ? "CACHE_RETURN" : "FINAL", {
+          detail: fin.cache_status,
+        });
         if (elements.answerBody) {
           elements.answerBody.className = "answer-body";
           renderMarkdownInto(
@@ -1460,26 +1607,20 @@ export function createDemoController(deps = {}) {
                   el.classList.remove("highlighted");
                 }
                 target.classList.add("highlighted");
-                target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                target.focus({ preventScroll: true });
+                target.scrollIntoView({ block: "nearest" });
               }
             }
           );
         }
-        if (elements.localCitationsList && elements.webCitationsList) {
-          renderCitationsInto(
-            elements.localCitationsList,
-            elements.webCitationsList,
-            fin.response.citations,
-            doc
-          );
-        }
+        renderEvidence(fin.response.citations);
         recordTurn({
           state: "Completed",
           sessionId: fin.session_id,
           cacheStatus: fin.cache_status,
           elapsedMs: fin.elapsed_ms,
           traceId: fin.trace_id,
-          queryPreview: rawQuery.slice(0, 48),
+          queryPreview: rawQuery.slice(0, 72),
         });
       } else if (terminal.kind === "error") {
         const errEv = terminal.payload;
@@ -1488,14 +1629,14 @@ export function createDemoController(deps = {}) {
         }
         setQueryStateBadge("Failed", "status-failed");
         showBanner(`${errEv.error_code}: ${errEv.message}`, "error");
-        appendProgressItem(`ERROR: ${errEv.error_code}`);
+        appendProgressItem("ERROR", { detail: errEv.error_code, tone: "error" });
         recordTurn({
           state: "Failed",
           sessionId: activeSessionId,
           cacheStatus: null,
           elapsedMs: null,
           traceId: errEv.trace_id ?? "—",
-          queryPreview: rawQuery.slice(0, 48),
+          queryPreview: rawQuery.slice(0, 72),
         });
       }
     };
@@ -1563,7 +1704,7 @@ export function createDemoController(deps = {}) {
           cacheStatus: null,
           elapsedMs: null,
           traceId: errorPayload?.trace_id ?? "—",
-          queryPreview: rawQuery.slice(0, 48),
+          queryPreview: rawQuery.slice(0, 72),
         });
         return;
       }
@@ -1577,15 +1718,16 @@ export function createDemoController(deps = {}) {
           if (elements.traceIdDisplay) {
             elements.traceIdDisplay.textContent = checked.payload.trace_id;
           }
-          showBanner("Query admitted by runtime; awaiting pipeline events...", "info");
-          appendProgressItem(
-            `ACCEPTED: trace=${checked.payload.trace_id} session=${checked.payload.session_id}`
-          );
+          showBanner("Query accepted. Waiting for results…", "info", "已受理，正在等待结果…");
+          appendProgressItem("ACCEPTED");
         } else if (checked.kind === "progress") {
           const ev = checked.payload;
-          appendProgressItem(
-            `${ev.stage}: ${ev.status} (attempt ${ev.attempt}${ev.degraded ? ", degraded" : ""})`
-          );
+          appendProgressItem(ev.stage, {
+            detail: ev.status,
+            attempt: ev.attempt,
+            degraded: ev.degraded,
+            tone: ev.degraded || ev.status === "UNAVAILABLE" ? "warn" : undefined,
+          });
         } else if (checked.kind === "final" || checked.kind === "error") {
           // Hold terminal outcome until EOF validates cleanly with zero trailing protocol defects.
           pendingTerminal = checked;
@@ -1601,14 +1743,14 @@ export function createDemoController(deps = {}) {
           "STREAM_INTERRUPTED: Stream closed before a terminal final or error event was received.",
           "error"
         );
-        appendProgressItem("INTERRUPTED: stream ended without terminal event");
+        appendProgressItem("INTERRUPTED", { tone: "error" });
         recordTurn({
           state: "Failed",
           sessionId: activeSessionId,
           cacheStatus: null,
           elapsedMs: null,
           traceId: validator.traceId ?? "—",
-          queryPreview: rawQuery.slice(0, 48),
+          queryPreview: rawQuery.slice(0, 72),
         });
         return;
       }
@@ -1632,7 +1774,7 @@ export function createDemoController(deps = {}) {
         cacheStatus: null,
         elapsedMs: null,
         traceId: validator?.traceId ?? "—",
-        queryPreview: rawQuery.slice(0, 48),
+        queryPreview: rawQuery.slice(0, 72),
       });
     } finally {
       if (mySeq === activeInvocationSeq) {
@@ -1650,13 +1792,30 @@ export function createDemoController(deps = {}) {
       return;
     }
     const value = elements.queryInput.value;
-    elements.charCount.textContent = `${value.length} chars / ${utf8ByteLength(value)} bytes`;
+    const bytes = utf8ByteLength(value);
+    elements.charCount.textContent = message(
+      `${value.length} chars / ${bytes} bytes`, `${value.length} 字符 / ${bytes} 字节`
+    );
     syncButtons();
+  };
+
+  const setLocale = (value) => {
+    locale = value;
+    applyRuntimeStatus(statusSnapshot);
+    setQueryStateBadge(currentQueryState, queryStateClass);
+    showBanner(banner.en, banner.kind, banner.zh);
+    setCacheNote(currentCacheStatus);
+    renderEvidence(latestCitations);
+    renderHistory();
+    if (elements.progressList) elements.progressList.textContent = "";
+    for (const item of progressItems) addTimelineRow(item);
+    updateCharCount();
   };
 
   const init = async () => {
     resetInvocationView();
     renderSessionDisplay();
+    renderHistory();
     updateCharCount();
 
     if (elements.queryForm) {
@@ -1668,7 +1827,7 @@ export function createDemoController(deps = {}) {
     if (elements.queryInput) {
       elements.queryInput.addEventListener("input", updateCharCount);
       elements.queryInput.addEventListener("keydown", (evt) => {
-        if ((evt.ctrlKey || evt.metaKey) && evt.key === "Enter") {
+        if (!evt.isComposing && (evt.ctrlKey || evt.metaKey) && evt.key === "Enter") {
           evt.preventDefault();
           void submitQuery();
         }
@@ -1743,6 +1902,7 @@ export function createDemoController(deps = {}) {
     newSession,
     refreshStatus,
     ensureSession,
+    setLocale,
     getState: () => ({
       sessionId,
       sessionEpoch,
@@ -1759,6 +1919,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const bootstrap = () => {
     const controller = createDemoController({
       document,
+      locale: document.documentElement.lang,
       elements: {
         runtimeBadge: document.getElementById("runtime-badge"),
         runtimeDetail: document.getElementById("runtime-detail"),
@@ -1783,11 +1944,50 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         cacheNote: document.getElementById("cache-note"),
         invocationBanner: document.getElementById("invocation-banner"),
         progressList: document.getElementById("progress-list"),
+        traceEmpty: document.getElementById("trace-empty"),
         answerBody: document.getElementById("answer-body"),
         localCitationsList: document.getElementById("local-citations-list"),
         webCitationsList: document.getElementById("web-citations-list"),
+        webCitationsGroup: document.getElementById("web-citations-group"),
         recentTurnsBody: document.getElementById("recent-turns-body"),
       },
+    });
+    const languageButton = document.getElementById("language-btn");
+    const localizations = [];
+    for (const [marker, attribute] of [
+      ["data-en", null],
+      ["data-en-placeholder", "placeholder"],
+      ["data-en-aria-label", "aria-label"],
+    ]) {
+      for (const el of document.querySelectorAll(`[${marker}]`)) {
+        localizations.push({
+          el, attribute,
+          zh: attribute ? el.getAttribute(attribute) : el.textContent,
+          en: el.getAttribute(marker),
+        });
+      }
+    }
+    const setLanguageButton = (english) => {
+      languageButton.textContent = english ? "中文" : "EN";
+      languageButton.lang = english ? "zh-CN" : "en";
+      languageButton.setAttribute("aria-label", english ? "切换至中文" : "Switch to English");
+    };
+    setLanguageButton(false);
+    languageButton.addEventListener("click", () => {
+      const english = document.documentElement.lang === "zh-CN";
+      const locale = english ? "en" : "zh-CN";
+      document.documentElement.lang = locale;
+      document.title = english ? "AtlasRAG Knowledge Workbench" : "AtlasRAG 知识工作台";
+      for (const { el, attribute, en, zh } of localizations) {
+        const translated = english ? en : zh;
+        if (attribute) el.setAttribute(attribute, translated);
+        else el.textContent = translated;
+      }
+      setLanguageButton(english);
+      controller.setLocale(locale);
+    });
+    document.getElementById("inspection-link").addEventListener("click", () => {
+      document.getElementById("trace-panel").open = true;
     });
     void controller.init();
   };

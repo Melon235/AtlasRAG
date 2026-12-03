@@ -1,0 +1,6 @@
+flowchart LR
+  subgraph proposed[Proposed local-only MCP boundary · ADR-003]
+    TOOL[Authenticated MCP tool] --> ACL[Domain ACL and hard pre-filter] --> LOCAL[Shared owner / local PG and Milvus retrieval] --> AUTH[Canonical PostgreSQL revalidation and publication]
+    LOCAL --> CACHE[Permission-aware Evidence Cache / scope, epochs, generation]
+    CACHE -->|Revalidate hits| AUTH
+  end

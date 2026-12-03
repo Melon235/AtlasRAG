@@ -1,7 +1,7 @@
 # AtlasRAG Stage 13 企业级本地知识库 MCP 开发技术交接文档
 
 > **文档密级与分发说明：** 本文档主文为 **仓库安全可公开版（Sanitized Engineering Specification）**，不含真实企业环境密钥、内网 IP、私有域名或生产业务数据。私有环境接入参数与认证凭证请由项目 Owner 在签发阶段使用 **附录 B（私有环境对接填报模板）** 离线单独交付。
-> **目标发布基线：** `AtlasRAG v1.0.0 — Local-First RAG`（目标不可变发布标签 `v1.0.0`；生产代码与依赖冻结于 Stage 12 验收基线 `2ab850701856564bbf2a06d1e7cc9a18cdd03539` / 候选 `7693b72d83bb66a971381d337ca7338fc75813f5`；**发布完成后将另行提供附带最终验证 Commit 与 Release Tag 的定稿交接件/Release 附件**）
+> **交付基线：** 已验收功能提交为 `2ab850701856564bbf2a06d1e7cc9a18cdd03539`，原 Stage 12 验收候选为 `7693b72d83bb66a971381d337ca7338fc75813f5`。作品集改版继续自包装候选 `969c9b8ab2a55c267a07bb521faded007102a4c4`，当前候选以 [PR #15](https://github.com/Melon235/AtlasRAG/pull/15) 的 Head 为准。目标版本 `v1.0.0` 待项目 Owner 评审后发布。
 > **最高架构权威：** [`AtlasRAG_Complete_Final_Architecture_Design_Manual.md`](../architecture/AtlasRAG_Complete_Final_Architecture_Design_Manual.md) · [`ADR-001`](../architecture/ADR-001-part-iv-web-mcp-architecture.md) · [`ADR-002`](../architecture/ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md) · [`ADR-003`](../architecture/ADR-003-stage-12-local-first-delivery-and-mcp-boundary.md)
 
 ---
@@ -30,7 +30,7 @@
 - **现行 v1.0.0 基线事实状态：** 交付经过验收的本地优先 RAG Web 应用与 CLI（`local-first-7` `ACCEPTED`；`S12-11` / `Sub-6` 实时外网 SearXNG 验收批准延期；当前版本中 `SearxngSearchProvider` 等生产 Web 回退代码**仍保留在代码库与 Web Demo 链路内但实时外网验收已延期**；**当前发布版本尚未内置企业级多租户 Domain ACL**，现有 `QueryFilters.file_name` 仅是用户过滤条件而非安全访问控制边界）。
 - **总体复用全景：**
 
-![AtlasRAG Overall System Architecture](../assets/architecture/01_overall_system_architecture.png)
+![AtlasRAG 当前系统架构](../assets/portfolio/architecture.svg)
 
 - **委托外部服务商交付范围：** 按照 `ADR-002` 与 `ADR-003` 的 Owner 裁决，**Stage 13 企业数据平台 MCP 服务端由外部服务商负责研发交付**；**Stage 14**（协调式备份恢复 `§90–91`、8GB OOM 极限压测、MinerU 取消结算、双端并发压力测试及 Stage 9 遗留性能指标 `S9-17/21`）明确延期。
 
@@ -40,7 +40,9 @@
 
 `ADR-003` 针对企业数据平台接入确立了**强制安全边界（Mandatory Security Rules）**——外部服务商**无权放宽或绕过**：
 
-![Future MCP Integration Boundary](../assets/architecture/05_future_mcp_integration_boundary.png)
+![ADR-003 拟建 MCP 本地集成边界](assets/mcp-boundary.svg)
+
+[边界图 Mermaid 源码](assets/mcp-boundary.mmd)
 
 ### 2.1 四条不可逾越的绝对禁止边界（MCP Retrieval Path）
 MCP 检索路径（含 `search_domain_docs`）**绝对禁止调用**：

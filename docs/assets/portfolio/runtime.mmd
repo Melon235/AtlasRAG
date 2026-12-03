@@ -1,0 +1,12 @@
+flowchart TB
+  subgraph apps[Application entry points]
+    WEB[Workbench / public API]
+    CLI[CLI query]
+    CTL[CLI-only maintenance]
+  end
+  subgraph owner[One RAG Engine, One Runtime Owner]
+    CC[ApplicationCoordinator] --> G[RuntimeGate / lease and drain] --> RG[ResourceGuard / protected work and settlement] --> MODEL[Shared CUDA models / Qwen3 and BGE]
+  end
+  WEB --> CC
+  CLI --> CC
+  CTL --> CC

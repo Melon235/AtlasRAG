@@ -1356,7 +1356,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 page_a.goto(base_url, wait_until="networkidle")
                                 page_a.wait_for_function(
                                     "() => document.getElementById('session-id-display').textContent.startsWith('web_') "
-                                    "&& document.getElementById('runtime-badge').textContent === 'Ready'",
+                                    "&& document.getElementById('runtime-badge').dataset.state === 'ready'",
                                     timeout=15_000,
                                 )
                                 session_a = (
@@ -1383,7 +1383,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     page.wait_for_function(
                                         f"() => {{ const t = (document.getElementById('trace-id-display').textContent || '').trim(); "
                                         f"return Boolean(t) && t !== '—' && t !== {json.dumps(prev_trace)} "
-                                        "&& ['Completed', 'Failed'].includes(document.getElementById('query-state-badge').textContent); }",
+                                        "&& ['Completed', 'Failed'].includes(document.getElementById('query-state-badge').dataset.state); }",
                                         timeout=60_000,
                                     )
                                     trace_id = (
@@ -1430,7 +1430,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                         "runtime_state": (
                                             page.locator(
                                                 "#query-state-badge"
-                                            ).text_content()
+                                            ).get_attribute("data-state")
                                             or ""
                                         ).strip(),
                                         "cache_status": c_stat,
@@ -1498,7 +1498,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 page_b.goto(base_url, wait_until="networkidle")
                                 page_b.wait_for_function(
                                     "() => document.getElementById('session-id-display').textContent.startsWith('web_') "
-                                    "&& document.getElementById('runtime-badge').textContent === 'Ready'",
+                                    "&& document.getElementById('runtime-badge').dataset.state === 'ready'",
                                     timeout=15_000,
                                 )
                                 r4, t4 = _run_sub(page_b, "Sub-4", None)
@@ -1538,7 +1538,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 page_b.wait_for_function(
                                     f"() => {{ const t = (document.getElementById('trace-id-display').textContent || '').trim(); "
                                     f"return Boolean(t) && t !== '—' && t !== {json.dumps(t5)} "
-                                    "&& document.getElementById('query-state-badge').textContent === 'Query in progress'; }",
+                                    "&& document.getElementById('query-state-badge').dataset.state === 'Query in progress'; }",
                                     timeout=30_000,
                                 )
                                 asyncio.run_coroutine_threadsafe(
@@ -1550,7 +1550,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 ).strip()
                                 page_b.click("#cancel-btn")
                                 page_b.wait_for_function(
-                                    "() => document.getElementById('query-state-badge').textContent === 'Cancelled'",
+                                    "() => document.getElementById('query-state-badge').dataset.state === 'Cancelled'",
                                     timeout=10_000,
                                 )
                                 captures_7 = page_b.evaluate(
@@ -1569,7 +1569,7 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                     "runtime_state": (
                                         page_b.locator(
                                             "#query-state-badge"
-                                        ).text_content()
+                                        ).get_attribute("data-state")
                                         or ""
                                     ).strip(),
                                     "mock_calls_delta": len(mock_transport.calls)
@@ -1606,9 +1606,14 @@ async def test_s12_wpb1_zero_paid_production_chromium_qualification(
                                 )
                                 for item_text in r8["local_citations"]:
                                     if "02_helios_cache_policy.md" in item_text:
-                                        assert (
-                                            "Page " not in item_text
-                                            and "Heading:" not in item_text
+                                        assert all(
+                                            marker not in item_text
+                                            for marker in (
+                                                "Page ",
+                                                "Heading:",
+                                                " 页",
+                                                "标题:",
+                                            )
                                         ), item_text
                                 sub8_events = [
                                     ev

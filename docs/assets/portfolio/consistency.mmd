@@ -1,0 +1,9 @@
+flowchart LR
+  subgraph Publication
+    Stage[Stage revision / fingerprint] --> Index[Build derived index] --> Verify[Exact-set verification] --> Publish[Publish current revision]
+  end
+  subgraph Cache
+    Key[Exact session key / session, runtime, request] --> Barrier[Freshness barrier and read/write fences] --> Run[Reuse or compute]
+    Barrier -.-> Context[Revision-scoped parent context]
+  end
+  Publish --> Barrier

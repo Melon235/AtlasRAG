@@ -78,7 +78,7 @@ def test_static_routes_headers_and_security_exclusions(tmp_path: Path) -> None:
         assert "connect-src 'self'" in csp
         assert "unsafe-inline" not in csp
         assert "unsafe-eval" not in csp
-        assert "AtlasRAG Web Demo" in index_res.text
+        assert "AtlasRAG 知识工作台" in index_res.text
 
         css_res = client.get("/static/app.css")
         assert css_res.status_code == 200
