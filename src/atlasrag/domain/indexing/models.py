@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, TypeAlias
 
 from pydantic import (
     AfterValidator,
@@ -100,6 +100,19 @@ class RepresentationProfileV1(FrozenModel):
     schema_version: _SchemaVersion = 1
     strategy_name: Literal["raw-child-table-slice"] = "raw-child-table-slice"
     representation_version: Literal["representation-v1"] = "representation-v1"
+
+
+class RepresentationProfileV2(FrozenModel):
+    """Contextualized TABLE retrieval text prefixing canonical section_path headings."""
+
+    schema_version: _SchemaVersion = 1
+    strategy_name: Literal["contextualized-table-section-path"] = (
+        "contextualized-table-section-path"
+    )
+    representation_version: Literal["representation-v2"] = "representation-v2"
+
+
+RepresentationProfile: TypeAlias = RepresentationProfileV1 | RepresentationProfileV2
 
 
 class IndexStructuredMetadataV1(FrozenModel):

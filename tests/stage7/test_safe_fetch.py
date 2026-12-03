@@ -63,6 +63,7 @@ def public_fetcher(*, resolver: Resolver | None = None) -> SafeHttpFetcher:
         "http://127.0.0.1/",
         "http://[::1]/",
         "http://169.254.169.254/latest/meta-data/",
+        "http://198.18.0.14/",
         "http://10.0.0.1/",
         "http://[::ffff:127.0.0.1]/",
         "http://[::127.0.0.1]/",
@@ -91,6 +92,22 @@ async def test_mixed_private_dns_answer_is_rejected() -> None:
     fetcher = public_fetcher(resolver=lambda host, port: ("93.184.216.34", "10.0.0.1"))
     with pytest.raises(UnsafeWebUrlError):
         await fetcher.fetch("https://example.com/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        ("198.18.0.14",),
+        ("198.19.255.10", "2a04:4e42:8c::347"),
+    ],
+)
+async def test_benchmark_fake_ip_dns_answer_is_rejected(
+    addresses: tuple[str, ...],
+) -> None:
+    fetcher = public_fetcher(resolver=lambda host, port: addresses)
+    with pytest.raises(UnsafeWebUrlError):
+        await fetcher.fetch("https://developer.mozilla.org/")
 
 
 @pytest.mark.asyncio

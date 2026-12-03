@@ -563,7 +563,7 @@ async def test_ar6_07_production_builder_requires_write_fence_before_query_cache
         ("part_i", {"loader_behavior_version": "loader-v2"}),
         ("part_i", {"parser_behavior_version": "parser-v2"}),
         ("part_i", {"chunker_behavior_version": "chunker-v1"}),
-        ("part_i", {"representation_version": "representation-v2"}),
+        ("part_i", {"representation_version": "representation-v3"}),
         ("part_i", {"embedding_dimension": 768}),
         ("part_i", {"bm25_analyzer": "english"}),
         ("part_i", {"milvus_schema_version": "schema-v2"}),

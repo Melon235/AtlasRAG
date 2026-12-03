@@ -29,6 +29,44 @@ if TYPE_CHECKING:
     from atlasrag.services.rag_core.query import QueryRewriteOutput
 
 _ENDPOINT = "https://api.deepseek.com/chat/completions"
+_DEFAULT_NON_THINKING_MODELS = frozenset(
+    {
+        "deepseek-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp",
+    }
+)
+
+
+def _validate_thinking_enabled(thinking_enabled: bool | None) -> bool | None:
+    if thinking_enabled is not None and type(thinking_enabled) is not bool:
+        raise ValueError("thinking_enabled must be bool or None")
+    return thinking_enabled
+
+
+def _build_chat_payload(
+    *,
+    model_id: str,
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    thinking_enabled: bool | None = None,
+) -> dict[str, object]:
+    """Build OpenAI-compatible DeepSeek JSON-mode request payload."""
+    payload: dict[str, object] = {
+        "model": model_id,
+        "messages": messages,
+        "response_format": {"type": "json_object"},
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if thinking_enabled is False or (
+        thinking_enabled is None and model_id.lower() in _DEFAULT_NON_THINKING_MODELS
+    ):
+        payload["thinking"] = {"type": "disabled"}
+    elif thinking_enabled is True:
+        payload["thinking"] = {"type": "enabled"}
+    return payload
 
 
 class DeepSeekGenerationProvider(GenerationProvider):
@@ -41,6 +79,7 @@ class DeepSeekGenerationProvider(GenerationProvider):
         max_retries: int = 2,
         max_tokens: int = 1_024,
         endpoint: str = _ENDPOINT,
+        thinking_enabled: bool | None = None,
     ) -> None:
         if not isinstance(model_id, str) or not model_id.strip():
             raise ValueError("generation model_id must be nonempty")
@@ -60,12 +99,13 @@ class DeepSeekGenerationProvider(GenerationProvider):
         self._max_retries = max_retries
         self._max_tokens = max_tokens
         self._endpoint = endpoint
+        self._thinking_enabled = _validate_thinking_enabled(thinking_enabled)
         self.usage: list[dict[str, int]] = []
 
     async def generate(self, input: GenerationInput) -> GenerationResult:
-        payload = {
-            "model": self._model_id,
-            "messages": [
+        payload = _build_chat_payload(
+            model_id=self._model_id,
+            messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {
                     "role": "user",
@@ -77,11 +117,9 @@ class DeepSeekGenerationProvider(GenerationProvider):
                     ),
                 },
             ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.0,
-            "max_tokens": self._max_tokens,
-            "stream": False,
-        }
+            max_tokens=self._max_tokens,
+            thinking_enabled=self._thinking_enabled,
+        )
         response: httpx.Response | None = None
         last_error: Exception | None = None
         for attempt in range(self._max_retries + 1):
@@ -168,6 +206,7 @@ class DeepSeekSummaryProvider:
         max_retries: int = 2,
         max_tokens: int = 1_024,
         endpoint: str = _ENDPOINT,
+        thinking_enabled: bool | None = None,
     ) -> None:
         if not isinstance(model_id, str) or not model_id.strip():
             raise ValueError("summary model_id must be nonempty")
@@ -186,13 +225,14 @@ class DeepSeekSummaryProvider:
         self._max_retries = max_retries
         self._max_tokens = max_tokens
         self._endpoint = endpoint
+        self._thinking_enabled = _validate_thinking_enabled(thinking_enabled)
 
     async def summarize(
         self, query: str, sources: Sequence[PreparedWebSource]
     ) -> tuple[str, ...]:
-        payload = {
-            "model": self._model_id,
-            "messages": [
+        payload = _build_chat_payload(
+            model_id=self._model_id,
+            messages=[
                 {"role": "system", "content": self._SYSTEM},
                 {
                     "role": "user",
@@ -213,11 +253,9 @@ class DeepSeekSummaryProvider:
                     ),
                 },
             ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.0,
-            "max_tokens": self._max_tokens,
-            "stream": False,
-        }
+            max_tokens=self._max_tokens,
+            thinking_enabled=self._thinking_enabled,
+        )
         response: httpx.Response | None = None
         for attempt in range(self._max_retries + 1):
             try:
@@ -289,6 +327,7 @@ class DeepSeekQueryRewriteProvider:
         client: httpx.AsyncClient,
         max_retries: int = 1,
         endpoint: str = _ENDPOINT,
+        thinking_enabled: bool | None = None,
     ) -> None:
         if not isinstance(model_id, str) or not model_id.strip():
             raise ValueError("query rewrite model_id must be nonempty")
@@ -301,6 +340,7 @@ class DeepSeekQueryRewriteProvider:
         self._client = client
         self._max_retries = max_retries
         self._endpoint = endpoint
+        self._thinking_enabled = _validate_thinking_enabled(thinking_enabled)
         self.usage: list[dict[str, int]] = []
 
     async def rewrite(
@@ -308,9 +348,9 @@ class DeepSeekQueryRewriteProvider:
     ) -> QueryRewriteOutput:
         from atlasrag.services.rag_core.query import QueryRewriteOutput
 
-        payload = {
-            "model": self._model_id,
-            "messages": [
+        payload = _build_chat_payload(
+            model_id=self._model_id,
+            messages=[
                 {"role": "system", "content": self._SYSTEM},
                 {
                     "role": "user",
@@ -325,11 +365,9 @@ class DeepSeekQueryRewriteProvider:
                     ),
                 },
             ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.0,
-            "max_tokens": 256,
-            "stream": False,
-        }
+            max_tokens=256,
+            thinking_enabled=self._thinking_enabled,
+        )
         response: httpx.Response | None = None
         for attempt in range(self._max_retries + 1):
             try:

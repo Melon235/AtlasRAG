@@ -391,6 +391,11 @@ STAGE11_PRODUCTION_FILES = frozenset(
         "server/sessions.py",
     }
 )
+STAGE12_PRODUCTION_FILES = frozenset(
+    {
+        "server/web/__init__.py",
+    }
+)
 STAGE2_PRODUCTION_FILES = frozenset(
     {
         "providers/cache/__init__.py",
@@ -758,6 +763,15 @@ def _is_forbidden_import(module_name: str, path: Path | None = None) -> bool:
             else path
         )
         return relative_path.as_posix() != "src/atlasrag/server/app.py"
+    if normalized in {"importlib.resources", "importlib.resources.files"}:
+        if path is None:
+            return True
+        relative_path = (
+            path.relative_to(REPOSITORY_ROOT)
+            if path.is_absolute() and path.is_relative_to(REPOSITORY_ROOT)
+            else path
+        )
+        return relative_path.as_posix() != "src/atlasrag/server/app.py"
     if root in {"torch", "transformers", "huggingface_hub"}:
         if path is None:
             return True
@@ -927,6 +941,7 @@ def _production_manifest_violations(production_root: Path) -> tuple[str, ...]:
         | STAGE8_PRODUCTION_FILES
         | STAGE10_PRODUCTION_FILES
         | STAGE11_PRODUCTION_FILES
+        | STAGE12_PRODUCTION_FILES
     )
     if unexpected := sorted(actual_files - allowed_files):
         violations.append(f"unexpected production files: {unexpected}")
@@ -1208,6 +1223,7 @@ def test_no_backend_client_provider_or_business_modules_exist() -> None:
             | STAGE8_PRODUCTION_FILES
             | STAGE10_PRODUCTION_FILES
             | STAGE11_PRODUCTION_FILES
+            | STAGE12_PRODUCTION_FILES
         ):
             continue
         tokens = {

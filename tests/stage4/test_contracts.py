@@ -11,6 +11,7 @@ from atlasrag.domain.indexing.models import (
     IndexStructuredMetadataV1,
     PublishResult,
     RepresentationProfileV1,
+    RepresentationProfileV2,
     RetrievalRecord,
     RetrievalRepresentation,
 )
@@ -31,9 +32,16 @@ def metadata() -> IndexStructuredMetadataV1:
     )
 
 
-@pytest.mark.parametrize("model", [RepresentationProfileV1, IndexStructuredMetadataV1])
+@pytest.mark.parametrize(
+    "model",
+    [RepresentationProfileV1, RepresentationProfileV2, IndexStructuredMetadataV1],
+)
 def test_schema_version_is_strict_integer_one(model: Any) -> None:
-    values = {} if model is RepresentationProfileV1 else metadata().model_dump()
+    values = (
+        {}
+        if model in (RepresentationProfileV1, RepresentationProfileV2)
+        else metadata().model_dump()
+    )
     assert model.model_validate(values | {"schema_version": 1}).schema_version == 1
     for invalid in (True, 1.0, "1", 2):
         with pytest.raises(ValidationError):
@@ -230,6 +238,10 @@ def test_profile_rejects_unknown_schema_strategy_and_version(
 ) -> None:
     with pytest.raises(ValidationError):
         RepresentationProfileV1.model_validate(updates)
+    with pytest.raises(ValidationError):
+        RepresentationProfileV2.model_validate(
+            {"representation_version": "representation-v3"}
+        )
 
 
 def test_forged_unknown_fields_in_nested_metadata_fail_closed() -> None:

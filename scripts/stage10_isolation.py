@@ -20,13 +20,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
-STAGE10_PROJECT_PATTERN = re.compile(r"\Aatlasrag-stage1[01](?:[a-z0-9-]*[a-z0-9])?\Z")
+STAGE10_PROJECT_PATTERN = re.compile(r"\Aatlasrag-stage1[012](?:[a-z0-9-]*[a-z0-9])?\Z")
 STAGE10_RUN_ID_PATTERN = re.compile(r"\Aatlasrag_s10b_[a-f0-9]{16,64}\Z")
 STAGE10_REDIS_OWNER_KEY = "atlasrag:test:stage10b:owner"
 STAGE10_MILVUS_OWNER_COLLECTION = "atlasrag_stage10b_owner"
 STAGE10_MILVUS_COLLECTION = "atlas_chunks"
 STAGE10_PG_COMMENT_PREFIX = "atlasrag_stage10b_run_id:"
 STAGE10_SERVICES = ("postgres", "redis", "etcd", "minio", "milvus")
+STAGE12_WPB_SERVICES = (*STAGE10_SERVICES, "searxng")
 STAGE10_VOLUMES = ("postgres_data", "etcd_data", "minio_data", "milvus_data")
 STAGE10_DEFAULT_PORTS = frozenset({5432, 6379, 19530, 9091, 8080})
 STAGE10_CONFLICTING_ENV_VARS = (
@@ -89,7 +90,7 @@ def validate_stage10_project_name(project_name: str) -> str:
         or STAGE10_PROJECT_PATTERN.fullmatch(project_name) is None
     ):
         raise Stage10IsolationError(
-            "COMPOSE_PROJECT_NAME must match ^atlasrag-stage1[01](?:[a-z0-9-]*[a-z0-9])?$ "
+            "COMPOSE_PROJECT_NAME must match ^atlasrag-stage1[012](?:[a-z0-9-]*[a-z0-9])?$ "
             "(development/Stage 9 project names are forbidden)"
         )
     return project_name
@@ -284,6 +285,7 @@ def _generate_runtime_files(
     repository_root: Path,
     project_name: str,
     run_id: str,
+    include_searxng: bool = False,
 ) -> Path:
     short_id = run_id.rsplit("_", 1)[-1][:12]
     pg_port, redis_port, milvus_port, milvus_health_port, searxng_port = (
@@ -332,11 +334,12 @@ def _generate_runtime_files(
         repository_root=repository_root,
     )
 
+    services = STAGE12_WPB_SERVICES if include_searxng else STAGE10_SERVICES
     override_path = runtime_dir / "compose.override.yaml"
     override_lines = [
         "services:",
     ]
-    for svc in STAGE10_SERVICES:
+    for svc in services:
         override_lines.extend(
             [
                 f"  {svc}:",
@@ -382,6 +385,9 @@ def _generate_runtime_files(
         "milvus_host": "127.0.0.1",
         "milvus_port": milvus_port,
     }
+    if include_searxng:
+        meta["searxng_port"] = searxng_port
+        meta["services"] = list(services)
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
     meta_path.chmod(0o600)
     return meta_path
@@ -499,6 +505,8 @@ def verify_compose_containers(
     expected_pg_user: str,
     expected_redis_port: int,
     expected_milvus_port: int,
+    expected_searxng_port: int | None = None,
+    services: tuple[str, ...] = STAGE10_SERVICES,
     check_compose_port: bool = True,
 ) -> dict[str, str]:
     """Verify Compose service identity, run_id labels, loopback bindings, and published ports."""
@@ -508,7 +516,7 @@ def verify_compose_containers(
         raise Stage10IsolationError("Invalid Stage 10-B run_id")
 
     containers: dict[str, str] = {}
-    for service in STAGE10_SERVICES:
+    for service in services:
         ids = [
             line.strip()
             for line in _run_docker(
@@ -591,6 +599,18 @@ def verify_compose_containers(
                 service="milvus",
                 internal_port=19530,
                 expected_port=expected_milvus_port,
+                project_name=project_name,
+                compose_file=compose_file,
+                env_file=env_file,
+                override_file=override_file,
+                check_compose_port=check_compose_port,
+            )
+        elif service == "searxng" and expected_searxng_port is not None:
+            _verify_container_port(
+                info=info,
+                service="searxng",
+                internal_port=8080,
+                expected_port=expected_searxng_port,
                 project_name=project_name,
                 compose_file=compose_file,
                 env_file=env_file,
@@ -1068,6 +1088,7 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
         repository_root=Path(args.repository_root),
         project_name=project_name,
         run_id=run_id,
+        include_searxng=bool(getattr(args, "include_searxng", False)),
     )
     print(str(meta_path))
     return 0
@@ -1130,6 +1151,10 @@ def _cmd_verify_containers(args: argparse.Namespace) -> int:
         expected_pg_user=str(meta["pg_user"]),
         expected_redis_port=int(meta["redis_port"]),
         expected_milvus_port=int(meta["milvus_port"]),
+        expected_searxng_port=(
+            int(meta["searxng_port"]) if "searxng_port" in meta else None
+        ),
+        services=tuple(meta.get("services", STAGE10_SERVICES)),
     )
     print(json.dumps(containers))
     return 0
@@ -1159,6 +1184,7 @@ def main(argv: list[str] | None = None) -> int:
     p_prep.add_argument("--repository-root", required=True)
     p_prep.add_argument("--project-name", default="")
     p_prep.add_argument("--run-id", default="")
+    p_prep.add_argument("--include-searxng", action="store_true")
 
     p_lock = sub.add_parser("hold-locks")
     p_lock.add_argument("--meta", required=True)

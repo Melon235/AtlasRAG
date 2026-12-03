@@ -8,13 +8,15 @@ from dataclasses import dataclass
 
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.errors import CanonicalDataError
-from atlasrag.domain.indexing.models import RepresentationProfileV1
 from atlasrag.domain.ingestion.chunks import ChunkRecord, ChunkType
 from atlasrag.domain.ingestion.document import DocumentContainer
 from atlasrag.domain.ingestion.validation import ValidationOutcome
 from atlasrag.repositories.postgres.records import StoredDocument
 from atlasrag.services.indexing.records import build_expected_projection
-from atlasrag.services.indexing.representation import RepresentationBuilder
+from atlasrag.services.indexing.representation import (
+    RepresentationBuilder,
+    representation_profile_for_version,
+)
 from atlasrag.services.ingestion.mapping import (
     map_chunks_from_stored,
     map_current_document_from_stored,
@@ -46,7 +48,8 @@ def expected_current_projection(
     representation_version: str,
 ) -> dict[str, str]:
     builder = RepresentationBuilder(
-        RepresentationProfileV1(), representation_version=representation_version
+        representation_profile_for_version(representation_version),
+        representation_version=representation_version,
     )
     return {
         chunk.chunk_id: _json(

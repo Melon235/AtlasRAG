@@ -7,10 +7,7 @@ from datetime import timedelta
 from atlasrag.config.fingerprint import pipeline_fingerprint
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.errors import ConfigurationError, InvariantViolationError
-from atlasrag.domain.indexing.models import (
-    EmbeddingModelIdentity,
-    RepresentationProfileV1,
-)
+from atlasrag.domain.indexing.models import EmbeddingModelIdentity
 from atlasrag.domain.ingestion.chunks import ChunkRecord, RetrievalRole
 from atlasrag.domain.ingestion.source import CandidateBuildContext
 from atlasrag.providers.embedding.base import (
@@ -31,7 +28,11 @@ from atlasrag.services.indexing.records import (
     build_retrieval_record,
     map_retrieval_record_to_milvus,
 )
-from atlasrag.services.indexing.representation import RepresentationBuilder
+from atlasrag.services.indexing.representation import (
+    SUPPORTED_REPRESENTATION_VERSIONS,
+    RepresentationBuilder,
+    representation_profile_for_version,
+)
 
 
 def _validate_runtime(
@@ -56,12 +57,11 @@ def _validate_runtime(
         or index.embedding_dimension != identity.dimension
         or index.analyzer != config.part_i.bm25_analyzer
         or not device_matches
-        or config.part_i.representation_version
-        != RepresentationProfileV1().representation_version
+        or config.part_i.representation_version not in SUPPORTED_REPRESENTATION_VERSIONS
     ):
         raise ConfigurationError
     return RepresentationBuilder(
-        RepresentationProfileV1(),
+        representation_profile_for_version(config.part_i.representation_version),
         representation_version=config.part_i.representation_version,
     )
 

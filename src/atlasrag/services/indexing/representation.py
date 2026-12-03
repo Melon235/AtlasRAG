@@ -1,13 +1,17 @@
-"""Pure lossless baseline representation construction with no model or I/O."""
+"""Lossless representation construction bound to PartIConfig.representation_version."""
 
 from dataclasses import dataclass
+
+from pydantic import TypeAdapter
 
 from atlasrag.domain.enums import RetrievalChunkType
 from atlasrag.domain.indexing.failures import RepresentationInputLimitError
 from atlasrag.domain.indexing.models import (
     INDEX_TEXT_MAX_BYTES,
     IndexStructuredMetadataV1,
+    RepresentationProfile,
     RepresentationProfileV1,
+    RepresentationProfileV2,
     RetrievalRepresentation,
 )
 from atlasrag.domain.ingestion.chunks import (
@@ -18,6 +22,31 @@ from atlasrag.domain.ingestion.chunks import (
     render_table_slice,
 )
 
+SUPPORTED_REPRESENTATION_VERSIONS = frozenset(
+    {"representation-v1", "representation-v2"}
+)
+_REPRESENTATION_PROFILE_ADAPTER: TypeAdapter[RepresentationProfile] = TypeAdapter(
+    RepresentationProfile
+)
+
+
+def representation_profile_for_version(
+    representation_version: str,
+) -> RepresentationProfile:
+    """Resolve one supported closed representation profile from version identifier."""
+    if representation_version == "representation-v1":
+        return RepresentationProfileV1()
+    if representation_version == "representation-v2":
+        return RepresentationProfileV2()
+    raise ValueError(f"unsupported representation_version: {representation_version!r}")
+
+
+def contextualize_table_text(table_text: str, section_path: tuple[str, ...]) -> str:
+    """Prefix rendered table text with its canonical section_path breadcrumb when present."""
+    if not section_path:
+        return table_text
+    return f"{' > '.join(section_path)}\n{table_text}"
+
 
 @dataclass(frozen=True, init=False)
 class RepresentationBuilder:
@@ -27,19 +56,21 @@ class RepresentationBuilder:
     The default capacity matches the existing derived index text column.
     """
 
-    profile: RepresentationProfileV1
+    profile: RepresentationProfile
     max_text_bytes: int
 
     def __init__(
         self,
-        profile: RepresentationProfileV1,
+        profile: RepresentationProfile,
         *,
         representation_version: str,
         max_text_bytes: int = INDEX_TEXT_MAX_BYTES,
     ) -> None:
-        if not isinstance(profile, RepresentationProfileV1):
-            raise TypeError("profile must be a RepresentationProfileV1")
-        validated = RepresentationProfileV1.model_validate(profile)
+        if not isinstance(profile, (RepresentationProfileV1, RepresentationProfileV2)):
+            raise TypeError(
+                "profile must be a RepresentationProfileV1 or RepresentationProfileV2"
+            )
+        validated = _REPRESENTATION_PROFILE_ADAPTER.validate_python(profile)
         if (
             not isinstance(representation_version, str)
             or representation_version != validated.representation_version
@@ -73,6 +104,8 @@ class RepresentationBuilder:
         if validated.chunk_type is ChunkType.TABLE:
             assert validated.table_slice is not None
             text = render_table_slice(validated.table_slice)
+            if isinstance(self.profile, RepresentationProfileV2):
+                text = contextualize_table_text(text, validated.section_path)
             anchor = validated.table_slice.source_anchor
         actual_bytes = len(text.encode("utf-8"))
         if actual_bytes > self.max_text_bytes:

@@ -6,6 +6,7 @@ COMPOSE_FILE := deploy/local/compose.yaml
 	test-integration stage2-verify test-stage3 test-stage3-integration \
 	test-stage10 test-stage10-integration stage10-verify \
 	test-stage11 test-stage11-integration stage11-verify \
+	test-stage12 test-stage12-js test-stage12-browser test-stage12-integration stage12-verify \
 	stage3-parser-smoke stage3-verify test-stage4 test-stage4-integration \
 	stage4-model-smoke stage4-verify stage5-verify test-stage5 test-stage5-integration 	stage6-verify test-stage6 test-stage6-integration stage6-model-smoke
 
@@ -87,6 +88,28 @@ test-stage11-integration:
 
 stage11-verify:
 	scripts/stage11_verify.sh
+
+test-stage12-js:
+	node --check src/atlasrag/server/web/app.js
+	node --test tests/stage12/web_client.test.mjs
+
+test-stage12:
+	node --check src/atlasrag/server/web/app.js
+	node --test tests/stage12/web_client.test.mjs
+	uv run --frozen pytest tests/stage12 -q
+
+test-stage12-browser:
+	@if [ -n "$$STAGE12_PYTHON" ]; then \
+		ATLASRAG_REQUIRE_BROWSER_E2E=1 "$$STAGE12_PYTHON" -m pytest tests/stage12/test_web_browser_e2e.py tests/stage12/test_wpb1_runner.py -v -s; \
+	else \
+		ATLASRAG_REQUIRE_BROWSER_E2E=1 uv run --frozen pytest tests/stage12/test_web_browser_e2e.py tests/stage12/test_wpb1_runner.py -v -s; \
+	fi
+
+test-stage12-integration:
+	scripts/stage12_verify.sh --integration-only
+
+stage12-verify:
+	scripts/stage12_verify.sh
 
 test-stage3:
 	uv run --frozen pytest tests/stage3 -q

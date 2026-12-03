@@ -10,10 +10,7 @@ from pydantic import ValidationError
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.errors import ConfigurationError, InvariantViolationError
 from atlasrag.domain.indexing.failures import IndexVerificationError
-from atlasrag.domain.indexing.models import (
-    IndexStructuredMetadataV1,
-    RepresentationProfileV1,
-)
+from atlasrag.domain.indexing.models import IndexStructuredMetadataV1
 from atlasrag.domain.ingestion.chunks import RetrievalRole
 from atlasrag.domain.ingestion.source import CandidateBuildContext
 from atlasrag.providers.embedding.base import EmbeddingProvider
@@ -34,7 +31,10 @@ from atlasrag.services.indexing.ports import (
     IndexingUnitOfWorkFactory,
 )
 from atlasrag.services.indexing.records import build_expected_projection
-from atlasrag.services.indexing.representation import RepresentationBuilder
+from atlasrag.services.indexing.representation import (
+    RepresentationBuilder,
+    representation_profile_for_version,
+)
 
 
 def _json(value: object) -> str:
@@ -49,8 +49,14 @@ def _json(value: object) -> str:
 
 
 def _expected(candidate: CanonicalCandidate, runtime: RuntimeConfig) -> dict[str, str]:
+    try:
+        profile = representation_profile_for_version(
+            runtime.part_i.representation_version
+        )
+    except ValueError as error:
+        raise ConfigurationError from error
     builder = RepresentationBuilder(
-        RepresentationProfileV1(),
+        profile,
         representation_version=runtime.part_i.representation_version,
     )
     return {
