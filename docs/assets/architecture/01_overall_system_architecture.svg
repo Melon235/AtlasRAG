@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="890" viewBox="0 0 1440 890">
+  <defs>
+    <style>
+      text { font-family: 'Microsoft YaHei', 'Noto Sans SC', 'PingFang SC', 'Segoe UI', 'DejaVu Sans', sans-serif; }
+      .mono { font-family: 'Cascadia Code', 'Consolas', 'DejaVu Sans Mono', monospace; }
+    </style>
+    <filter id="shadow" x="-3%" y="-3%" width="106%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b91c1c"/>
+    </marker>
+  </defs>
+  <rect width="1440" height="890" fill="#f8fafc"/>
+  <rect x="0" y="0" width="1440" height="74" fill="#0f172a"/>
+  <text x="36" y="34" fill="#ffffff" font-size="20" font-weight="700">01 · AtlasRAG 系统总体架构 (Overall System Architecture)</text>
+  <text x="36" y="57" fill="#cbd5e1" font-size="12.5">v1.0.0 Local-First RAG Topology · One RAG Engine, One Runtime Owner (ADR-001 / ADR-002 / ADR-003)</text>
+  <rect x="1224" y="22" width="180" height="28" rx="14" fill="#0f766e"/><text x="1314.0" y="40" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">v1.0.0 Local-First</text>
+
+<rect x="36" y="94" width="1368" height="128" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6"/><text x="52" y="118" fill="#1e3a8a" font-size="13.5" font-weight="700">客户端与未来外部集成入口 (Clients &amp; Future Work Boundary)</text>
+<rect x="60" y="128" width="410" height="80" rx="9" fill="#ffffff" stroke="#2563eb" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 69 128 H 461 A 9 9 0 0 1 470 137 V 158 H 60 V 137 A 9 9 0 0 1 69 128 Z" fill="#1d4ed8"/>
+  <text x="265.0" y="148" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Web Demo (Same-Origin Static UI)</text>
+  <text x="265.0" y="176" text-anchor="middle" fill="#334155" font-size="11.4">GET / · /static/app.css · /static/app.js (importlib.resources)</text>
+  <text x="265.0" y="193" text-anchor="middle" fill="#334155" font-size="11.4">页面内存会话 web_* · Incremental SSE · AbortController</text>
+<rect x="515" y="128" width="410" height="80" rx="9" fill="#ffffff" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 524 128 H 916 A 9 9 0 0 1 925 137 V 158 H 515 V 137 A 9 9 0 0 1 524 128 Z" fill="#0f766e"/>
+  <text x="720.0" y="148" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Operational CLI (atlasrag)</text>
+  <text x="720.0" y="176" text-anchor="middle" fill="#334155" font-size="11.4">serve · ask --stream · health --live/--ready · status --refresh</text>
+  <text x="720.0" y="193" text-anchor="middle" fill="#334155" font-size="11.4">sync · recover · stop (读取 0o600 control.token 控制面鉴权)</text>
+<rect x="970" y="128" width="410" height="80" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.5" stroke-dasharray="6 4" filter="url(#shadow)"/>
+  <path d="M 979 128 H 1371 A 9 9 0 0 1 1380 137 V 158 H 970 V 137 A 9 9 0 0 1 979 128 Z" fill="#b45309"/>
+  <text x="1175.0" y="148" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Future MCP Server [Future Work · Stage 13]</text>
+  <text x="1175.0" y="176" text-anchor="middle" fill="#334155" font-size="11.4">外部服务商待实现 (mcp_* 独立会话 · 虚线隔离边界)</text>
+  <text x="1175.0" y="193" text-anchor="middle" fill="#334155" font-size="11.4">Trusted Auth -&gt; Scope -&gt; Local Retrieval -&gt; Revalidation (无外网)</text>
+<rect x="36" y="242" width="1368" height="132" rx="12" fill="#f0fdf4" stroke="#86efac" stroke-width="1.6"/><text x="52" y="266" fill="#14532d" font-size="13.5" font-weight="700">单进程运行时所有权与安全传输边界 (FastAPI Loopback + ApplicationCoordinator)</text>
+<rect x="60" y="276" width="635" height="84" rx="9" fill="#ffffff" stroke="#16a34a" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 69 276 H 686 A 9 9 0 0 1 695 285 V 306 H 60 V 285 A 9 9 0 0 1 69 276 Z" fill="#15803d"/>
+  <text x="377.5" y="296" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">FastAPI Pure ASGI Security &amp; Transport (127.0.0.1 Loopback)</text>
+  <text x="377.5" y="324" text-anchor="middle" fill="#334155" font-size="11.4">_LocalSecurityMiddleware: Host / Origin / Referer / X-AtlasRAG-Client (web | cli)</text>
+  <text x="377.5" y="341" text-anchor="middle" fill="#334155" font-size="11.4">_RequestBodyLimitMiddleware · 数据面 /api/v1/{sessions,query,query/stream,health,status}</text>
+  <text x="377.5" y="358" text-anchor="middle" fill="#334155" font-size="11.4">控制面 /api/v1/control/{sync,recover,operations,shutdown} 严格要求 Bearer control.token</text>
+<rect x="745" y="276" width="635" height="84" rx="9" fill="#ffffff" stroke="#16a34a" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 754 276 H 1371 A 9 9 0 0 1 1380 285 V 306 H 745 V 285 A 9 9 0 0 1 754 276 Z" fill="#15803d"/>
+  <text x="1062.5" y="296" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Runtime Ownership &amp; Lifecycle Control (One Runtime Owner)</text>
+  <text x="1062.5" y="324" text-anchor="middle" fill="#334155" font-size="11.4">RuntimeOwnershipLock (~/.local/state/atlasrag/runtime.lock · FLOCK + /proc UID)</text>
+  <text x="1062.5" y="341" text-anchor="middle" fill="#334155" font-size="11.4">ApplicationCoordinator &amp; RuntimeGate (STARTING / SERVING / MAINTENANCE / BLOCKED)</text>
+  <text x="1062.5" y="358" text-anchor="middle" fill="#334155" font-size="11.4">ResourceGuard (gpu_concurrency) · CacheFreshnessBarrier · InFlightTaskRegistry</text>
+<rect x="36" y="394" width="880" height="232" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.6"/><text x="52" y="418" fill="#0f172a" font-size="13.5" font-weight="700">LangGraph 编排与本地混合检索 / CUDA 重排核心</text>
+<rect x="58" y="428" width="260" height="180" rx="9" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 67 428 H 309 A 9 9 0 0 1 318 437 V 458 H 58 V 437 A 9 9 0 0 1 67 428 Z" fill="#334155"/>
+  <text x="188.0" y="448" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">LangGraph 1.2.15 编排层</text>
+  <text x="188.0" y="476" text-anchor="middle" fill="#334155" font-size="11.4">1. retrieval_graph</text>
+  <text x="188.0" y="493" text-anchor="middle" fill="#334155" font-size="11.4">   cache_lookup -&gt; rag_core</text>
+  <text x="188.0" y="510" text-anchor="middle" fill="#334155" font-size="11.4">   -&gt; cache_write (本地可信)</text>
+  <text x="188.0" y="527" text-anchor="middle" fill="#334155" font-size="11.4">2. RagCoreSubgraph</text>
+  <text x="188.0" y="544" text-anchor="middle" fill="#334155" font-size="11.4">   construct_query(1x) -&gt; local</text>
+  <text x="188.0" y="561" text-anchor="middle" fill="#334155" font-size="11.4">   RETRY_LOCAL: prepare_retry</text>
+  <text x="188.0" y="578" text-anchor="middle" fill="#334155" font-size="11.4">   WEB: web_evidence -&gt; answer</text>
+  <text x="188.0" y="595" text-anchor="middle" fill="#334155" font-size="11.4">3. AnswerSubgraph &amp; SafeFail</text>
+<rect x="344" y="428" width="265" height="180" rx="9" fill="#ffffff" stroke="#0284c7" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 353 428 H 600 A 9 9 0 0 1 609 437 V 458 H 344 V 437 A 9 9 0 0 1 353 428 Z" fill="#0369a1"/>
+  <text x="476.5" y="448" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">本地证据检索与融合</text>
+  <text x="476.5" y="476" text-anchor="middle" fill="#334155" font-size="11.4">PublishedRevisionSnapshot</text>
+  <text x="476.5" y="493" text-anchor="middle" fill="#334155" font-size="11.4">RetrievalFilterCompiler (闭集白名单)</text>
+  <text x="476.5" y="510" text-anchor="middle" fill="#334155" font-size="11.4">HybridRetrievalService:</text>
+  <text x="476.5" y="527" text-anchor="middle" fill="#334155" font-size="11.4">  Dense HNSW Top-20 + BM25 Top-20</text>
+  <text x="476.5" y="544" text-anchor="middle" fill="#334155" font-size="11.4">  -&gt; RRF 融合 (rrf_k = 60)</text>
+  <text x="476.5" y="561" text-anchor="middle" fill="#334155" font-size="11.4">ParentContextService:</text>
+  <text x="476.5" y="578" text-anchor="middle" fill="#334155" font-size="11.4">  TEXT_PARENT (source_anchor=None)</text>
+  <text x="476.5" y="595" text-anchor="middle" fill="#334155" font-size="11.4">  TABLE 保留 SourceAnchor</text>
+<rect x="635" y="428" width="258" height="180" rx="9" fill="#ffffff" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 644 428 H 884 A 9 9 0 0 1 893 437 V 458 H 635 V 437 A 9 9 0 0 1 644 428 Z" fill="#0f766e"/>
+  <text x="764.0" y="448" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">离线 CUDA 模型推理 (cuda:0)</text>
+  <text x="764.0" y="476" text-anchor="middle" fill="#334155" font-size="11.4">Embedding (Offline Pin):</text>
+  <text x="764.0" y="493" text-anchor="middle" fill="#334155" font-size="11.4">  Qwen/Qwen3-Embedding-0.6B</text>
+  <text x="764.0" y="510" text-anchor="middle" fill="#334155" font-size="11.4">  rev 97b0c61 · 1024-dim · L2=1.0</text>
+  <text x="764.0" y="527" text-anchor="middle" fill="#334155" font-size="11.4">Reranker (Offline Pin):</text>
+  <text x="764.0" y="544" text-anchor="middle" fill="#334155" font-size="11.4">  BAAI/bge-reranker-v2-m3</text>
+  <text x="764.0" y="561" text-anchor="middle" fill="#334155" font-size="11.4">  rev 953dc6f · FP16 · Max 8192 tok</text>
+  <text x="764.0" y="578" text-anchor="middle" fill="#334155" font-size="11.4">阈值: &gt;=0.5 SUFFICIENT / &lt;=0.2 INSUFF</text>
+  <text x="764.0" y="595" text-anchor="middle" fill="#334155" font-size="11.4">实测 Post-Query VRAM 4,923 MiB</text>
+<rect x="936" y="394" width="468" height="232" rx="12" fill="#fff7ed" stroke="#fdba74" stroke-width="1.6"/><text x="952" y="418" fill="#9a3412" font-size="13.5" font-weight="700">外部 LLM 与现行保留 Web 回退边界</text>
+<rect x="958" y="428" width="424" height="80" rx="9" fill="#ffffff" stroke="#ea580c" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 967 428 H 1373 A 9 9 0 0 1 1382 437 V 458 H 958 V 437 A 9 9 0 0 1 967 428 Z" fill="#c2410c"/>
+  <text x="1170.0" y="448" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">DeepSeek API (deepseek-flash · 按需调用)</text>
+  <text x="1170.0" y="476" text-anchor="middle" fill="#334155" font-size="11.4">Query Construction (1x) &amp; Answer Generation (JSON Mode)</text>
+  <text x="1170.0" y="493" text-anchor="middle" fill="#334155" font-size="11.4">Cache HIT 跳过 LLM · Run 3 8/8 请求结算 ($0.001132236)</text>
+<rect x="958" y="524" width="424" height="84" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.5" stroke-dasharray="6 4" filter="url(#shadow)"/>
+  <path d="M 967 524 H 1373 A 9 9 0 0 1 1382 533 V 554 H 958 V 533 A 9 9 0 0 1 967 524 Z" fill="#b45309"/>
+  <text x="1170.0" y="544" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Retained Web Fallback [Production Active · Live DEFERRED]</text>
+  <text x="1170.0" y="572" text-anchor="middle" fill="#334155" font-size="11.4">SearxngSearchProvider -&gt; SafeHttpFetcher -&gt; Sanitized Web Evidence</text>
+  <text x="1170.0" y="589" text-anchor="middle" fill="#334155" font-size="11.4">现行生产 Web Demo 保留该分支 · Live 验收已延期 (ADR-003)</text>
+  <text x="1170.0" y="606" text-anchor="middle" fill="#334155" font-size="11.4">未来企业 MCP 将物理切断外网回退，仅走严格本地路径</text>
+<rect x="36" y="642" width="1368" height="198" rx="12" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.6"/><text x="52" y="666" fill="#581c87" font-size="13.5" font-weight="700">Docker Compose 持久化与缓存基础设施 (deploy/local/compose.yaml)</text>
+<rect x="60" y="680" width="426" height="138" rx="9" fill="#ffffff" stroke="#7e22ce" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 69 680 H 477 A 9 9 0 0 1 486 689 V 710 H 60 V 689 A 9 9 0 0 1 69 680 Z" fill="#6b21a8"/>
+  <text x="273.0" y="700" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">PostgreSQL 17.8 (postgres:17.8-alpine)</text>
+  <text x="273.0" y="728" text-anchor="middle" fill="#334155" font-size="11.4">规范事实源 (Canonical Source of Truth) · 不使用 pgvector</text>
+  <text x="273.0" y="745" text-anchor="middle" fill="#334155" font-size="11.4">表结构: documents · elements · chunks · runtime_metadata</text>
+  <text x="273.0" y="762" text-anchor="middle" fill="#334155" font-size="11.4">保存 document_id / revision_id 槽位与 current_pipeline_fingerprint</text>
+  <text x="273.0" y="779" text-anchor="middle" fill="#334155" font-size="11.4">支持 TEXT_PARENT 全文存储与 TABLE representation-v2 面包屑</text>
+  <text x="273.0" y="796" text-anchor="middle" fill="#334155" font-size="11.4">Repositories 禁止自动提交，由 UoW 控制事务边界</text>
+<rect x="507" y="680" width="426" height="138" rx="9" fill="#ffffff" stroke="#2563eb" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 516 680 H 924 A 9 9 0 0 1 933 689 V 710 H 507 V 689 A 9 9 0 0 1 516 680 Z" fill="#1d4ed8"/>
+  <text x="720.0" y="700" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Milvus v2.6.20 (+ etcd v3.5.25 + MinIO)</text>
+  <text x="720.0" y="728" text-anchor="middle" fill="#334155" font-size="11.4">派生索引 Collection: atlas_chunks (enable_dynamic_field=false)</text>
+  <text x="720.0" y="745" text-anchor="middle" fill="#334155" font-size="11.4">标量字段: chunk_id · document_id · revision_id · file_name · source_type</text>
+  <text x="720.0" y="762" text-anchor="middle" fill="#334155" font-size="11.4">Vector 字段: dense_vector (HNSW 1024-dim) + sparse_vector (BM25)</text>
+  <text x="720.0" y="779" text-anchor="middle" fill="#334155" font-size="11.4">structured_metadata (JSON): sheet_name / section_path / provenance</text>
+  <text x="720.0" y="796" text-anchor="middle" fill="#334155" font-size="11.4">pipeline_fingerprint 变更后触发全量重建与 Exact-Set 核验</text>
+<rect x="954" y="680" width="426" height="138" rx="9" fill="#ffffff" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 963 680 H 1371 A 9 9 0 0 1 1380 689 V 710 H 954 V 689 A 9 9 0 0 1 963 680 Z" fill="#b91c1c"/>
+  <text x="1167.0" y="700" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Redis 8.2.10 (redis:8.2.10-alpine)</text>
+  <text x="1167.0" y="728" text-anchor="middle" fill="#334155" font-size="11.4">Session Query Cache: atlasrag:query:{sid}:{rt_fp}:{req_hash}</text>
+  <text x="1167.0" y="745" text-anchor="middle" fill="#334155" font-size="11.4">  -&gt; 仅缓存非降级本地可信响应，实现会话隔离与修订一致性</text>
+  <text x="1167.0" y="762" text-anchor="middle" fill="#334155" font-size="11.4">Parent Context Cache: atlasrag:parent:{revision_id}:{parent_id}</text>
+  <text x="1167.0" y="779" text-anchor="middle" fill="#334155" font-size="11.4">写栅栏 QUERY_WRITE_FENCE_KEY + query_cache_invalidation_required</text>
+  <text x="1167.0" y="796" text-anchor="middle" fill="#334155" font-size="11.4">Web 参与或 Safe Failure / 降级结果强制 BYPASS，永不污染缓存</text>
+<text x="36" y="868" fill="#64748b" font-size="11.5">Verified against src/atlasrag/{server,runtime,graphs,services,providers,repositories}, deploy/local/compose.yaml, and ADR-003.</text>
+<line x1="265" y1="208" x2="265" y2="276" stroke="#1d4ed8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="220.0" y="224.0" width="90.0" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="265.0" y="236.0" text-anchor="middle" fill="#1d4ed8" font-size="11" font-weight="600">HTTP / SSE</text>
+<line x1="630" y1="208" x2="630" y2="276" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="570.6" y="224.0" width="118.8" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="630.0" y="236.0" text-anchor="middle" fill="#0f766e" font-size="11" font-weight="600">HTTP / Control</text>
+<line x1="820" y1="208" x2="820" y2="276" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="767.8" y="224.0" width="104.4" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="820.0" y="236.0" text-anchor="middle" fill="#0f766e" font-size="11" font-weight="600">Single Owner</text>
+<line x1="1175" y1="208" x2="1175" y2="276" stroke="#b45309" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-amber)"/>
+  <rect x="1065.2" y="224.0" width="219.6" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="1175.0" y="236.0" text-anchor="middle" fill="#b45309" font-size="11" font-weight="600">Future Stage 13 (Local Only)</text>
+<line x1="695" y1="318" x2="745" y2="318" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="188" y1="360" x2="188" y2="428" stroke="#0f172a" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="139.4" y="376.0" width="97.2" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="188.0" y="388.0" text-anchor="middle" fill="#0f172a" font-size="11" font-weight="600">Query Lease</text>
+<line x1="318" y1="514" x2="344" y2="514" stroke="#0369a1" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="609" y1="514" x2="635" y2="514" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="598.6" y="496.0" width="46.8" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="622.0" y="508.0" text-anchor="middle" fill="#0f766e" font-size="11" font-weight="600">CUDA</text>
+<line x1="893" y1="468" x2="958" y2="468" stroke="#c2410c" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="898.5" y="450.0" width="54.0" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="925.5" y="462.0" text-anchor="middle" fill="#c2410c" font-size="11" font-weight="600">HTTPS</text>
+<line x1="893" y1="566" x2="958" y2="566" stroke="#b45309" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-amber)"/>
+  <rect x="905.7" y="548.0" width="39.6" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="925.5" y="560.0" text-anchor="middle" fill="#b45309" font-size="11" font-weight="600">WEB</text>
+<line x1="273" y1="608" x2="273" y2="680" stroke="#6b21a8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="192.0" y="626.0" width="162.0" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="273.0" y="638.0" text-anchor="middle" fill="#6b21a8" font-size="11" font-weight="600">Canonical Read/Write</text>
+<line x1="476" y1="608" x2="690" y2="680" stroke="#1d4ed8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="474.8" y="622" width="140.4" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="545" y="634" text-anchor="middle" fill="#1d4ed8" font-size="11" font-weight="600">Dense+BM25 Search</text>
+<line x1="764" y1="608" x2="1120" y2="680" stroke="#b91c1c" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="909.2" y="622" width="111.60000000000001" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="965" y="634" text-anchor="middle" fill="#b91c1c" font-size="11" font-weight="600">Cache / Fence</text>
+</svg>

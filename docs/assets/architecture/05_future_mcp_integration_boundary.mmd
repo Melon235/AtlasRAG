@@ -1,0 +1,29 @@
+flowchart LR
+    subgraph Caller["企业调用方 (Enterprise MCP Host)"]
+        HOST["企业平台 / MCP Client<br/>传递平台身份令牌 (非自报会话/域参数鉴权)"]
+    end
+
+    subgraph Deliverable["[Future Work — 外部服务商 Stage 13 待实现层]"]
+        AUTH["1. Trusted Authorization<br/>验签服务端 Principal Grants & Clearance Ceiling"]
+        TOOL["2. MCP Tool Adapter (search_domain_docs)<br/>[Proposed Contract] mcp_* 独立会话 · 无外网工具"]
+        SCOPE["3. Effective Scope Builder<br/>authorized_domains ∩ requested_domains (Fail-Closed)"]
+        CACHE["4. Permission-Aware Evidence Cache<br/>acl_scope_hash + domain_epochs + 单飞/Bypass + 命中复验"]
+        REVAL["5. Canonical PG Revalidation & Structured Publication<br/>二次核验 PG 规范 ACL 后发布不可变 Evidence 记录"]
+    end
+
+    subgraph Core["复用 AtlasRAG 现有内核 (与 RagCore 回答/Web 链物理隔离)"]
+        RT["One Runtime Owner<br/>ApplicationCoordinator · RuntimeGate · ResourceGuard"]
+        LOCAL["Strict Local Retrieval (LocalEvidenceRunner 核)<br/>Dense HNSW + BM25 (双路硬前置 ACL 过滤) -> RRF -> BGE"]
+        STORAGE["PG 17.8 (ACL 扩展 + Alembic + domain_epochs)<br/>Milvus (新版 ACL Schema 迁移重建) · Redis 8.2.10"]
+    end
+
+    subgraph Forbidden["[FORBIDDEN BY ADR-003 SECURITY BOUNDARY]"]
+        NO_WEB["X 不经由完整 RagCore Answer/Web 回退链<br/>X 严禁暴露/调用 SearXNG 与外部 HTTP Fetch<br/>X 严禁未授权模型或外网泄露查询与企业分块"]
+    end
+
+    HOST --> AUTH --> TOOL --> SCOPE --> LOCAL
+    SCOPE <--> CACHE
+    LOCAL --> REVAL
+    CACHE -. "HIT 前必须经 PG Canonical Revalidation" .-> REVAL
+    TOOL --> RT --> LOCAL --> STORAGE
+    TOOL -. "绝对物理与契约隔离" .-x NO_WEB

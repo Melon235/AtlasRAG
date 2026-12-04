@@ -1,0 +1,24 @@
+flowchart TB
+  subgraph app[Application]
+    WB[Knowledge Workbench]
+    CLI[CLI]
+    API[FastAPI]
+  end
+  subgraph runtime[Unified Runtime / Application Coordinator and Resource Governance]
+    subgraph construction[Knowledge Construction]
+      direction LR
+      sources[PDF / Office / MD / TXT] --> parse[MinerU / Docling / native parsers] --> canonical[Canonical parent / child / table] --> represent[Qwen3 / table context] --> publish[Publish revision / verify derived index]
+    end
+    subgraph query[Retrieval and Answer]
+      direction LR
+      cache[Exact Redis session cache] --> hybrid[Dense / BM25 / RRF] --> rank[BGE rerank] --> evidence[Canonical evidence / corrective routing] --> generate[DeepSeek generation and review] --> answer[Reviewed response / answer and citations]
+      cache -->|HIT · return directly| answer
+    end
+  end
+  subgraph data[Data plane]
+     PG[PostgreSQL / authoritative]
+     MV[Milvus / derived retrieval index]
+     RD[Redis / context and exact cache]
+  end
+  app --> runtime
+  runtime -.- data

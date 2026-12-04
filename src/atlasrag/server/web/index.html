@@ -1,162 +1,150 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AtlasRAG — Web Demo</title>
+  <title>AtlasRAG 知识工作台</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./static/app.css">
   <script type="module" src="./static/app.js"></script>
 </head>
 <body>
-  <div class="page-shell">
-    <header class="app-header">
-      <div class="brand-block">
-        <h1>AtlasRAG Web Demo</h1>
-        <p class="subtitle">
-          Lightweight same-origin demonstration of the existing Part I/II RAG pipeline.
-          Each query executes independently; displayed turns are not conversational context.
-        </p>
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="#workspace">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" fill="none">
+          <path d="m7 12 9-5 9 5-9 5-9-5Zm0 4 9 5 9-5M7 20l9 5 9-5"/>
+        </svg>
+        <strong>AtlasRAG</strong>
+      </a>
+      <nav class="app-nav" aria-label="工作区导航" data-en-aria-label="Workspace navigation">
+        <a href="#workspace" data-en="Workbench">工作台</a>
+        <a id="inspection-link" href="#inspection" data-en="Inspector">运行检查</a>
+      </nav>
+      <div class="header-actions">
+        <span id="runtime-badge" class="status-pill status-unknown" role="status">连接中</span>
+        <button id="language-btn" class="btn btn-quiet" type="button" lang="en">EN</button>
+        <button id="new-session-btn" class="btn btn-secondary" type="button">
+          <span aria-hidden="true">＋</span> <span data-en="New session">新建会话</span>
+        </button>
       </div>
-      <div class="runtime-bar" aria-live="polite">
-        <div class="runtime-summary">
-          <span id="runtime-badge" class="status-pill status-unknown">Connecting</span>
-          <span id="runtime-detail" class="runtime-detail">Checking server status...</span>
-        </div>
-        <div class="runtime-controls">
-          <span class="session-label">
-            Session: <code id="session-id-display">pending</code>
-          </span>
-          <button id="new-session-btn" type="button" class="btn btn-secondary">
-            New Session
-          </button>
-          <button id="refresh-status-btn" type="button" class="btn btn-secondary">
-            Refresh Status
-          </button>
-        </div>
-      </div>
-      <div id="dependencies-row" class="dependencies-row" aria-label="Dependency health"></div>
+    </div>
+  </header>
+
+  <main id="workspace" class="page-shell">
+    <header class="workspace-heading">
+      <h1 data-en="Knowledge Workbench">知识工作台</h1>
+      <p data-en="Ask across your indexed documents and inspect the evidence behind each answer.">检索已索引的文档，查看每个回答所依据的证据。</p>
     </header>
 
-    <main class="main-grid">
-      <section class="card query-card" aria-labelledby="query-heading">
-        <div class="card-header">
-          <h2 id="query-heading">Ask Knowledge Base</h2>
-          <span id="char-count" class="muted-meta">0 chars / 0 bytes</span>
-        </div>
-        <form id="query-form" novalidate>
-          <label for="query-input" class="sr-only">Question</label>
-          <textarea
-            id="query-input"
-            name="query"
-            rows="4"
-            placeholder="Ask a question about the indexed knowledge base (Ctrl+Enter or Cmd+Enter to submit)..."
-            required
-          ></textarea>
-
-          <details id="filters-panel" class="filters-panel">
-            <summary>Optional Query Filters (file_name, source_type, sheet_name)</summary>
-            <div class="filters-grid">
-              <label class="field">
-                <span>file_name</span>
-                <input id="filter-file-name" type="text" placeholder="e.g. manual.md">
-              </label>
-              <label class="field">
-                <span>source_type</span>
-                <select id="filter-source-type">
-                  <option value="">Any</option>
-                  <option value="MD">MD</option>
-                  <option value="TXT">TXT</option>
-                  <option value="PDF">PDF</option>
-                  <option value="DOCX">DOCX</option>
-                  <option value="XLSX">XLSX</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>sheet_name</span>
-                <input id="filter-sheet-name" type="text" placeholder="e.g. Summary">
-              </label>
-            </div>
-            <div class="filters-actions">
-              <button id="clear-filters-btn" type="button" class="btn btn-link">
-                Clear Filters
-              </button>
-            </div>
-          </details>
-
-          <div class="form-actions">
-            <button id="submit-btn" type="submit" class="btn btn-primary" disabled>
-              Submit Query
-            </button>
-            <button id="cancel-btn" type="button" class="btn btn-danger" disabled>
-              Cancel
-            </button>
-            <span id="form-hint" class="muted-meta"></span>
+    <div class="workbench">
+      <div class="main-column">
+        <section class="panel composer" aria-labelledby="query-heading">
+          <div class="panel-heading">
+            <h2 id="query-heading"><label for="query-input" data-en="Ask a question">知识提问</label></h2>
+            <span id="char-count" class="meta">0 字符 / 0 字节</span>
           </div>
-        </form>
-      </section>
+          <form id="query-form" novalidate>
+            <textarea id="query-input" name="query" rows="2" required
+              placeholder="例如，两份运维文档对故障回退有哪些要求？"
+              data-en-placeholder="e.g. What rollback requirements do the two operations guides share?"></textarea>
+            <div class="form-actions">
+              <details id="filters-panel" class="filters-panel">
+                <summary class="btn btn-quiet"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 12h10m-7 5h4"/></svg><span data-en="Filters">检索筛选</span></summary>
+                <div class="filters-content">
+                  <div class="filters-grid">
+                    <label class="field"><span data-en="Filename">文件名</span>
+                      <input id="filter-file-name" type="text" placeholder="manual.md">
+                    </label>
+                    <label class="field"><span data-en="File format">文件格式</span>
+                      <select id="filter-source-type">
+                        <option value="" data-en="Any">全部</option>
+                        <option value="MD">MD</option><option value="TXT">TXT</option>
+                        <option value="PDF">PDF</option><option value="DOCX">DOCX</option>
+                        <option value="XLSX">XLSX</option>
+                      </select>
+                    </label>
+                    <label class="field"><span data-en="Sheet name">工作表</span>
+                      <input id="filter-sheet-name" type="text" placeholder="Summary">
+                    </label>
+                  </div>
+                  <button id="clear-filters-btn" type="button" class="btn btn-quiet" data-en="Clear filters">清除筛选</button>
+                </div>
+              </details>
+              <div class="submit-actions">
+                <span class="keyboard-hint">Ctrl / ⌘ + Enter</span>
+                <button id="cancel-btn" class="btn btn-secondary" type="button" disabled data-en="Cancel">取消</button>
+                <button id="submit-btn" class="btn btn-primary" type="submit" disabled>
+                  <span data-en="Ask">提交问题</span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13m-5-5 5 5-5 5"/></svg>
+                </button>
+              </div>
+            </div>
+          </form>
+          <p id="form-hint" class="form-hint meta" role="status"></p>
+        </section>
 
-      <section class="card progress-card" aria-labelledby="progress-heading" aria-live="polite">
-        <div class="card-header">
-          <h2 id="progress-heading">Invocation Status &amp; SSE Progress</h2>
-          <span id="query-state-badge" class="status-pill status-idle">Idle</span>
-        </div>
-        <div class="meta-strip">
-          <span>Trace: <code id="trace-id-display">—</code></span>
-          <span>Cache: <code id="cache-status-display">—</code></span>
-          <span>Elapsed: <code id="elapsed-ms-display">—</code></span>
-        </div>
-        <p id="cache-note" class="cache-note" hidden></p>
-        <div id="invocation-banner" class="banner" hidden></div>
-        <ol id="progress-list" class="progress-list"></ol>
-      </section>
+        <section class="panel answer-panel" aria-labelledby="answer-heading">
+          <div class="panel-heading">
+            <h2 id="answer-heading" data-en="Reviewed answer">审阅后的回答</h2>
+            <span id="query-state-badge" class="status-pill status-idle" role="status">待提问</span>
+          </div>
+          <div id="invocation-banner" class="banner" role="status" hidden></div>
+          <div id="answer-body" class="answer-body empty-state" aria-live="polite">提交问题后，可在此阅读回答并查看引用。</div>
+        </section>
 
-      <section class="card answer-card" aria-labelledby="answer-heading">
-        <div class="card-header">
-          <h2 id="answer-heading">Reviewed Answer</h2>
-        </div>
-        <div id="answer-body" class="answer-body empty-state">
-          Submit a question to view the reviewed answer.
-        </div>
-      </section>
+        <section class="panel history-panel" aria-labelledby="history-heading">
+          <div class="panel-heading">
+            <h2 id="history-heading" data-en="Recent queries">最近查询</h2>
+            <span class="meta" data-en="This page only">当前页面</span>
+          </div>
+          <p class="history-note meta" data-en="Each query runs independently. Earlier answers are never used as context.">每个问题独立检索，先前的回答不会作为上下文。</p>
+          <ul id="recent-turns-body" class="history-list"></ul>
+        </section>
+      </div>
 
-      <section class="card citations-card" aria-labelledby="citations-heading">
-        <div class="card-header">
-          <h2 id="citations-heading">Citations</h2>
-        </div>
-        <div class="citations-columns">
-          <div>
-            <h3>Local Citations</h3>
+      <aside class="side-column" aria-label="证据与运行检查" data-en-aria-label="Evidence and runtime inspection">
+        <section class="panel evidence-panel" aria-labelledby="citations-heading">
+          <div class="panel-heading">
+            <h2 id="citations-heading" data-en="Evidence">引用证据</h2>
+            <svg class="icon heading-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h9l3 3v13H6zm8 0v4h4M9 12h6m-6 4h6"/></svg>
+          </div>
+          <div class="citation-group">
+            <h3 data-en="Local sources">本地文档</h3>
             <ul id="local-citations-list" class="citations-list"></ul>
           </div>
-          <div>
-            <h3>Web Citations</h3>
+          <div id="web-citations-group" class="citation-group" hidden>
+            <h3 data-en="Web sources">网页来源</h3>
             <ul id="web-citations-list" class="citations-list"></ul>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="card history-card" aria-labelledby="history-heading">
-        <div class="card-header">
-          <h2 id="history-heading">Recent Page Turns (In-Memory Summary Only)</h2>
-        </div>
-        <div class="table-wrap">
-          <table class="turns-table">
-            <thead>
-              <tr>
-                <th>State</th>
-                <th>Session</th>
-                <th>Cache</th>
-                <th>Elapsed</th>
-                <th>Trace</th>
-                <th>Query</th>
-              </tr>
-            </thead>
-            <tbody id="recent-turns-body"></tbody>
-          </table>
-        </div>
-      </section>
-    </main>
-  </div>
+        <section id="inspection" class="panel inspection-panel" aria-labelledby="inspection-heading">
+          <div class="panel-heading"><h2 id="inspection-heading" data-en="Execution inspector">运行检查</h2></div>
+          <dl class="meta-strip">
+            <div><dt data-en="Cache">缓存</dt><dd><code id="cache-status-display">—</code></dd></div>
+            <div><dt data-en="Elapsed">耗时</dt><dd><code id="elapsed-ms-display">—</code></dd></div>
+          </dl>
+          <p id="cache-note" class="cache-note" hidden></p>
+          <details id="trace-panel" class="inspection-row">
+            <summary data-en="Retrieval trace">检索轨迹</summary>
+            <div class="inspection-content">
+              <div class="identity-line"><span data-en="Trace ID">追踪 ID</span><code id="trace-id-display">—</code></div>
+              <ol id="progress-list" class="progress-list"></ol>
+              <p id="trace-empty" class="meta" data-en="Execution events appear here as the server reports them.">收到服务端事件后，此处会显示执行记录。</p>
+            </div>
+          </details>
+          <details id="runtime-panel" class="inspection-row">
+            <summary data-en="Runtime and session">运行环境与会话</summary>
+            <div class="inspection-content">
+              <p id="runtime-detail" class="technical">正在检查服务状态…</p>
+              <div class="identity-line"><span data-en="Session ID">会话 ID</span><code id="session-id-display">—</code></div>
+              <div id="dependencies-row" class="dependencies-row" aria-label="依赖健康状态" data-en-aria-label="Dependency health"></div>
+              <button id="refresh-status-btn" class="btn btn-quiet" type="button" data-en="Refresh status">刷新状态</button>
+            </div>
+          </details>
+        </section>
+      </aside>
+    </div>
+  </main>
 </body>
 </html>

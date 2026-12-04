@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="680" viewBox="0 0 1440 680">
+  <defs>
+    <style>
+      text { font-family: 'Microsoft YaHei', 'Noto Sans SC', 'PingFang SC', 'Segoe UI', 'DejaVu Sans', sans-serif; }
+      .mono { font-family: 'Cascadia Code', 'Consolas', 'DejaVu Sans Mono', monospace; }
+    </style>
+    <filter id="shadow" x="-3%" y="-3%" width="106%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b91c1c"/>
+    </marker>
+  </defs>
+  <rect width="1440" height="680" fill="#f8fafc"/>
+  <rect x="0" y="0" width="1440" height="74" fill="#0f172a"/>
+  <text x="36" y="34" fill="#ffffff" font-size="20" font-weight="700">02 · 文档摄取、representation-v2 构建与知识同步发布流程</text>
+  <text x="36" y="57" fill="#cbd5e1" font-size="12.5">Part I Pipeline: Scanning · Parsing · chunker-v7 · representation-v2 · Qwen3 CUDA · PG/Milvus Atomic Publish &amp; Recover</text>
+  <rect x="1214" y="22" width="190" height="28" rx="14" fill="#0f766e"/><text x="1309.0" y="40" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">Part I Sync Pipeline</text>
+
+<rect x="36" y="94" width="1368" height="530" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.6"/><text x="52" y="118" fill="#0f172a" font-size="13.5" font-weight="700">同步与离线索引构建流水线 (IndexSyncApplication / DocumentBuild · pipeline_fingerprint 强绑定)</text>
+<rect x="64" y="134" width="230" height="108" rx="9" fill="#ffffff" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 73 134 H 285 A 9 9 0 0 1 294 143 V 164 H 64 V 143 A 9 9 0 0 1 73 134 Z" fill="#334155"/>
+  <text x="179.0" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">1. 知识目录扫描</text>
+  <text x="179.0" y="182" text-anchor="middle" fill="#334155" font-size="11.4">KnowledgeDirectoryScanner</text>
+  <text x="179.0" y="199" text-anchor="middle" fill="#334155" font-size="11.4">遍历 knowledge_directory</text>
+  <text x="179.0" y="216" text-anchor="middle" fill="#334155" font-size="11.4">计算内容 SHA-256 与相对路径</text>
+  <text x="179.0" y="233" text-anchor="middle" fill="#334155" font-size="11.4">校验单文件大小与编码安全</text>
+<rect x="334" y="134" width="240" height="108" rx="9" fill="#ffffff" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 343 134 H 565 A 9 9 0 0 1 574 143 V 164 H 334 V 143 A 9 9 0 0 1 343 134 Z" fill="#334155"/>
+  <text x="454.0" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">2. 同步规划与启动对账</text>
+  <text x="454.0" y="182" text-anchor="middle" fill="#334155" font-size="11.4">SyncPlanner &amp; Reconciliation</text>
+  <text x="454.0" y="199" text-anchor="middle" fill="#334155" font-size="11.4">比对 PG 槽位与指纹</text>
+  <text x="454.0" y="216" text-anchor="middle" fill="#334155" font-size="11.4">fp 变化时进入 BLOCKED 模式</text>
+  <text x="454.0" y="233" text-anchor="middle" fill="#334155" font-size="11.4">atlasrag sync / recover 驱动</text>
+<rect x="614" y="134" width="250" height="108" rx="9" fill="#ffffff" stroke="#0284c7" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 623 134 H 855 A 9 9 0 0 1 864 143 V 164 H 614 V 143 A 9 9 0 0 1 623 134 Z" fill="#0369a1"/>
+  <text x="739.0" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">3. 多格式解析与归一化</text>
+  <text x="739.0" y="182" text-anchor="middle" fill="#334155" font-size="11.4">.md / .txt 原生解析器</text>
+  <text x="739.0" y="199" text-anchor="middle" fill="#334155" font-size="11.4">.docx / .xlsx -&gt; Docling</text>
+  <text x="739.0" y="216" text-anchor="middle" fill="#334155" font-size="11.4">.pdf -&gt; MinerU (+ Docling 回退)</text>
+  <text x="739.0" y="233" text-anchor="middle" fill="#334155" font-size="11.4">保留 section_path 与 SourceAnchor</text>
+<rect x="904" y="134" width="230" height="108" rx="9" fill="#ffffff" stroke="#0284c7" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 913 134 H 1125 A 9 9 0 0 1 1134 143 V 164 H 904 V 143 A 9 9 0 0 1 913 134 Z" fill="#0369a1"/>
+  <text x="1019.0" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">4. 结构分块 (chunker-v7)</text>
+  <text x="1019.0" y="182" text-anchor="middle" fill="#334155" font-size="11.4">生成三类规范分块:</text>
+  <text x="1019.0" y="199" text-anchor="middle" fill="#334155" font-size="11.4">- TEXT_PARENT (不入向量库)</text>
+  <text x="1019.0" y="216" text-anchor="middle" fill="#334155" font-size="11.4">- TEXT_CHILD (关联 parent_id)</text>
+  <text x="1019.0" y="233" text-anchor="middle" fill="#334155" font-size="11.4">- TABLE (独立结构化分块)</text>
+<rect x="1174" y="134" width="204" height="108" rx="9" fill="#ffffff" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 1183 134 H 1369 A 9 9 0 0 1 1378 143 V 164 H 1174 V 143 A 9 9 0 0 1 1183 134 Z" fill="#0f766e"/>
+  <text x="1276.0" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">5. 表示构造 (v2)</text>
+  <text x="1276.0" y="182" text-anchor="middle" fill="#334155" font-size="11.4">representation-v2:</text>
+  <text x="1276.0" y="199" text-anchor="middle" fill="#334155" font-size="11.4">仅对 TABLE 拼接</text>
+  <text x="1276.0" y="216" text-anchor="middle" fill="#334155" font-size="11.4">&#x27; &gt; &#x27;.join(section_path)</text>
+  <text x="1276.0" y="233" text-anchor="middle" fill="#334155" font-size="11.4">TEXT_CHILD 保持原文</text>
+<rect x="64" y="274" width="620" height="112" rx="9" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="374.0" y="297" text-anchor="middle" fill="#115e59" font-size="13.5" font-weight="700">representation-v2 工程设计验证 (Controlled CUDA BGE A/B 实证)</text>
+  <text x="374.0" y="317" text-anchor="middle" fill="#334155" font-size="11.4">为何仅对 TABLE 拼接章节面包屑，保持 TEXT_CHILD 原文不变？</text>
+  <text x="374.0" y="334" text-anchor="middle" fill="#334155" font-size="11.4">· 在受测表格失效案例 Sub-1 中，原表块在 BGE 重排下仅得 0.218503 (AMBIGUOUS)</text>
+  <text x="374.0" y="351" text-anchor="middle" fill="#334155" font-size="11.4">· 拼接 section_path 面包屑前缀后跃升至 0.959762 (SUFFICIENT)，提升 +0.741259</text>
+  <text x="374.0" y="368" text-anchor="middle" fill="#334155" font-size="11.4">· 维持 TEXT_CHILD 原文且 5 组负向对照稳定 &lt; 0.05，验证未引发假阳性膨胀</text>
+<rect x="720" y="274" width="300" height="112" rx="9" fill="#ffffff" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 729 274 H 1011 A 9 9 0 0 1 1020 283 V 304 H 720 V 283 A 9 9 0 0 1 729 274 Z" fill="#0f766e"/>
+  <text x="870.0" y="294" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">6. 离线向量编码 (CUDA)</text>
+  <text x="870.0" y="322" text-anchor="middle" fill="#334155" font-size="11.4">Qwen/Qwen3-Embedding-0.6B</text>
+  <text x="870.0" y="339" text-anchor="middle" fill="#334155" font-size="11.4">HF_HUB_OFFLINE=1 (cuda:0)</text>
+  <text x="870.0" y="356" text-anchor="middle" fill="#334155" font-size="11.4">1024-dim · L2 归一化 (norm=1.0)</text>
+  <text x="870.0" y="373" text-anchor="middle" fill="#334155" font-size="11.4">经 ResourceGuard GPU 信号量调度</text>
+<rect x="1056" y="274" width="322" height="112" rx="9" fill="#ffffff" stroke="#6b21a8" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 1065 274 H 1369 A 9 9 0 0 1 1378 283 V 304 H 1056 V 283 A 9 9 0 0 1 1065 274 Z" fill="#6b21a8"/>
+  <text x="1217.0" y="294" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">7. 双写持久化与发布门控</text>
+  <text x="1217.0" y="322" text-anchor="middle" fill="#334155" font-size="11.4">PG 17.8: 写入 elements/chunks 规范表</text>
+  <text x="1217.0" y="339" text-anchor="middle" fill="#334155" font-size="11.4">Milvus atlas_chunks: 写入向量与 BM25 文本</text>
+  <text x="1217.0" y="356" text-anchor="middle" fill="#334155" font-size="11.4">仅全部校验通过后提交 current_revision_id</text>
+  <text x="1217.0" y="373" text-anchor="middle" fill="#334155" font-size="11.4">失败则清理残留构建块并标记 FAILED 阶段</text>
+<rect x="64" y="424" width="620" height="160" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 73 424 H 675 A 9 9 0 0 1 684 433 V 454 H 64 V 433 A 9 9 0 0 1 73 424 Z" fill="#1d4ed8"/>
+  <text x="374.0" y="444" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">8. 全局一致性核验 (GlobalKnowledgeVerificationService)</text>
+  <text x="374.0" y="472" text-anchor="middle" fill="#334155" font-size="11.4">· Exact-Set 比对：确认 Milvus active chunk_id 与 PG current_revision_id 100% 集合一致</text>
+  <text x="374.0" y="489" text-anchor="middle" fill="#334155" font-size="11.4">· 零残留保证：确认旧版本 (如 v1-&gt;v2 重建) 与已删除文档向量 0 残留</text>
+  <text x="374.0" y="506" text-anchor="middle" fill="#334155" font-size="11.4">· 仅在核验通过后置位 serving_safety = SAFE_TO_SERVE</text>
+  <text x="374.0" y="523" text-anchor="middle" fill="#334155" font-size="11.4">· 更新 RuntimeMetadata.current_pipeline_fingerprint，解除 BLOCKED 状态</text>
+<rect x="720" y="424" width="658" height="160" rx="9" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 729 424 H 1369 A 9 9 0 0 1 1378 433 V 454 H 720 V 433 A 9 9 0 0 1 729 424 Z" fill="#b91c1c"/>
+  <text x="1049.0" y="444" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">9. 缓存失效与服务恢复 (Cache Invalidation &amp; RuntimeMode.SERVING)</text>
+  <text x="1049.0" y="472" text-anchor="middle" fill="#334155" font-size="11.4">· 若索引或配置变更：置位 PG runtime_metadata.query_cache_invalidation_required = true</text>
+  <text x="1049.0" y="489" text-anchor="middle" fill="#334155" font-size="11.4">· CacheFreshnessBarrier 吊销旧 QUERY_WRITE_FENCE_KEY 并清理 Redis 过期 atlasrag:query:*</text>
+  <text x="1049.0" y="506" text-anchor="middle" fill="#334155" font-size="11.4">· 轮换写入新写栅栏后清除数据库标志，Cache 状态恢复 TRUSTED</text>
+  <text x="1049.0" y="523" text-anchor="middle" fill="#334155" font-size="11.4">· RuntimeGate 切换回 SERVING (knowledge_verified = true)，允许接收 Web / CLI 查询</text>
+<line x1="294" y1="188" x2="334" y2="188" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="574" y1="188" x2="614" y2="188" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="864" y1="188" x2="904" y2="188" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="1134" y1="188" x2="1174" y2="188" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<path d="M 1276 242 V 258 H 870 V 274" fill="none" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+<line x1="1020" y1="330" x2="1056" y2="330" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+<path d="M 1217 386 V 404 H 374 V 424" fill="none" stroke="#1d4ed8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="720.6" y="388" width="118.8" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="780" y="400" text-anchor="middle" fill="#1d4ed8" font-size="11" font-weight="600">Revision Ready</text>
+<line x1="684" y1="504" x2="720" y2="504" stroke="#b91c1c" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+  <rect x="649.8" y="486.0" width="104.4" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="702.0" y="498.0" text-anchor="middle" fill="#b91c1c" font-size="11" font-weight="600">Fence Rotate</text>
+<text x="36" y="654" fill="#64748b" font-size="11.5">Verified against src/atlasrag/services/{ingestion,indexing,sync} and test_s12_wpb1_option_b_v1_to_v2_rebuild_and_cache_invalidation.</text>
+</svg>

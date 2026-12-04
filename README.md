@@ -1,136 +1,115 @@
 # AtlasRAG
 
-AtlasRAG is an architecture-governed retrieval-augmented generation system built
-incrementally through independently verified implementation stages.
+**面向复杂文档的证据驱动型知识检索与问答系统**
 
-The authoritative design is
-[`docs/architecture/AtlasRAG_Complete_Final_Architecture_Design_Manual.md`](docs/architecture/AtlasRAG_Complete_Final_Architecture_Design_Manual.md),
-as amended by:
-- [`docs/architecture/ADR-001-part-iv-web-mcp-architecture.md`](docs/architecture/ADR-001-part-iv-web-mcp-architecture.md) (`One RAG Engine, One Runtime Owner`)
-- [`docs/architecture/ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md`](docs/architecture/ADR-002-part-iv-web-demo-and-mcp-milestone-refinement.md) (Web Demo vs. MCP milestone separation)
-- [`docs/architecture/ADR-003-stage-12-local-first-delivery-and-mcp-boundary.md`](docs/architecture/ADR-003-stage-12-local-first-delivery-and-mcp-boundary.md) (Stage 12 `local-first-7` delivery scope & strictly local-knowledge-only Stage 13 external MCP boundary)
+简体中文 | [English](README.en.md)
 
-**Accepted `main` baseline prior to Stage 12 PR: `d2b7e8cb6f0edd3cff032f1cca599773a5d4ed84` (`PR #13` MERGED)**
+[![v1.0.0](https://img.shields.io/badge/version-v1.0.0-225a9e)](https://github.com/Melon235/AtlasRAG/releases/tag/v1.0.0)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-346796)](pyproject.toml)
+[![MIT License](https://img.shields.io/badge/license-MIT-267567)](LICENSE)
 
-**Status: Stage 12 (`Web Demo and Existing RAG Acceptance`) is `ACCEPTED` under the Owner-approved amended `local-first-7` scope (`7693b72d...`; `Sub-6` live SearXNG deferred per `ADR-003`; Stage 13 MCP delegated to an external service provider; Stage 14 deferred).**
+**从多格式文档到可追溯、可验证的知识问答。**
 
-## Project Delivery & Stage Records
+![AtlasRAG 知识工作台中的已审阅回答、文档引用和检索轨迹](docs/assets/workbench/01-workbench-overview.png)
 
-- **Stage 12 Closeout & Evidence:**
-  - [`docs/stages/stage-12-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-12-closeout/CLOSEOUT_REPORT.md)
-  - [`docs/stages/stage-12-closeout/ACCEPTANCE_AUDIT.md`](docs/stages/stage-12-closeout/ACCEPTANCE_AUDIT.md)
-  - [`docs/stages/stage-12-closeout/WP_B1_AMENDED_ACCEPTANCE_AUDIT.md`](docs/stages/stage-12-closeout/WP_B1_AMENDED_ACCEPTANCE_AUDIT.md)
-  - [`docs/stages/stage-12-closeout/EXPERIMENTAL_EVIDENCE_SUMMARY.md`](docs/stages/stage-12-closeout/EXPERIMENTAL_EVIDENCE_SUMMARY.md)
-  - [`docs/stages/stage-12-closeout/evidence_integrity.json`](docs/stages/stage-12-closeout/evidence_integrity.json)
-- **Stage 11 (`COMPLETE / ACCEPTED / MERGED`):**
-  [`docs/stages/stage-11-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-11-closeout/CLOSEOUT_REPORT.md),
-  [`docs/stages/stage-11-closeout/ACCEPTANCE_AUDIT.md`](docs/stages/stage-11-closeout/ACCEPTANCE_AUDIT.md)
-- **Stage 10 (`COMPLETE / ACCEPTED / MERGED`):**
-  [`docs/stages/stage-10-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-10-closeout/CLOSEOUT_REPORT.md),
-  [`docs/stages/stage-10-closeout/ACCEPTANCE_AUDIT.md`](docs/stages/stage-10-closeout/ACCEPTANCE_AUDIT.md)
-- **Stage 9 (`PASS_UNDER_AMENDED_ACCEPTANCE_SCOPE`, `12/12` preserved raw artifacts):**
-  [`docs/stages/stage-09-closeout/CLOSEOUT_REPORT.md`](docs/stages/stage-09-closeout/CLOSEOUT_REPORT.md),
-  [`docs/stages/stage-09-closeout/OWNER_ACCEPTANCE_DECISION.md`](docs/stages/stage-09-closeout/OWNER_ACCEPTANCE_DECISION.md)
+*真实工作台和 SSE 接口，使用合成知识库与确定性提供方进行零付费截图。* [截图与采集说明](docs/workbench.md)
 
-## Quickstart: Running the Local Web Demo
+## 项目概览
 
-For full step-by-step setup, model staging, `RuntimeConfig` (`representation-v2`) templates, secure API key injection, sync/recovery workflows, and hardware notes, see **[`docs/web-demo-launch.md`](docs/web-demo-launch.md)**.
+AtlasRAG 把文档正文和结构化表格构建为可检索的知识库，为独立问题提供已审阅的回答，并给出引用所对应的原始文件与可用锚点。在 Web 工作台或 CLI 中，可选择检索范围并检查执行结果。Local-First 覆盖本地存储、索引、检索、重排、缓存和运行治理。常规未命中查询可使用配置的托管 DeepSeek 完成查询构造与回答生成。
 
-### 1. Environment & Dependencies
+## 工程挑战与设计目标
 
-Requires Linux or Windows WSL2 Ubuntu (`x86_64`), Python `3.11`, [`uv`](https://docs.astral.sh/uv/), Docker Compose v2, and an NVIDIA CUDA 12.6 GPU (`8 GiB+` VRAM; `16 GiB+` system/WSL2 RAM recommended):
+| 问题 | 设计目标 |
+| --- | --- |
+| 多格式文档结构不同，表格行脱离章节后容易失去语义 | 保存规范证据与锚点，并为检索构造独立表征 |
+| 查到候选材料不一定足以回答问题 | 先判定证据充分性，再选择有限纠错或生成，并审阅输出 |
+| 文档更新、缓存复用和并发维护可能产生过期回答 | 以发布修订为权威，校验索引集合并隔离会话缓存 |
+
+## 系统架构
+
+![AtlasRAG 应用、统一运行时、知识构建与问答管线](docs/assets/portfolio/architecture.svg)
+
+工作台、CLI 与 API 共享同一运行时。知识构建发布可验证的修订，查询侧按当前修订检索。符合条件的精确会话缓存命中直接返回已审阅回答。[架构详解与四张专题图](docs/assets/portfolio/README.md)
+
+## 五项技术贡献
+
+### 1. 复杂文档知识构建
+
+**问题。** PDF、Office 文档和纯文本的结构差异使统一切分容易丢失来源。
+
+**设计与实现。** PDF 经 MinerU 解析，可由 Docling 兜底，DOCX/XLSX 由 Docling 处理，Markdown/TXT 原生解析。规范元素进一步构建父子文本块和带原始锚点的 `TableSlice`。PostgreSQL 保存权威记录，Milvus 保存派生索引。
+
+**证据与取舍。** 验证语料覆盖文本与表块，展示了上下文和表格锚点各自的引用边界。[构建与索引](docs/assets/portfolio/README.md#知识构建)
+
+### 2. 混合检索与表格上下文
+
+**问题。** 表格只保留列名和单元格时，重排模型可能无法关联查询中的主题。
+
+**设计与实现。** Qwen3 嵌入驱动 Milvus HNSW 稠密检索，与 BM25 稀疏检索经 RRF 融合，再由 BGE 交叉编码器重排。`representation-v2` 为检索表征加入章节路径。
+
+**证据与取舍。** 受控 CUDA BGE A/B 中，指定表格查询的相关性得分由 **0.218503** 提高至 **0.959762**，保留原判定阈值。[实验条件与对照](docs/experiments/EXPERIMENT_REPORT.zh-CN.md)
+
+### 3. 证据驱动的 RAG 编排
+
+**问题。** 排名靠前的片段仍可能信息不足或存在歧义。
+
+**设计与实现。** 构造查询后执行本地混合检索，回读规范父文本及表格证据，确定性判断充分性。可进行有限的补充检索。生成阶段根据证据组装输入，随后审阅回答并解析引用。
+
+**证据与取舍。** 本地证据不足时路由受规则约束，详细设计记录可选 Web 证据分支和安全退出路径。[查询流程](docs/assets/portfolio/README.md#问答执行)
+
+### 4. 知识一致性与会话缓存
+
+**问题。** 索引重建和重复访问都必须遵循当前发布修订。
+
+**设计与实现。** 修订管理、管线指纹与精确集合校验约束安全重建。Redis 分别负责父文本上下文和精确会话查询缓存。失效、写入栅栏和会话隔离限制可复用范围。
+
+**证据与取舍。** 两组 SSE 配对观测分别为 **2712.66 → 5.07 ms**（约 **535×**）与 **1388.81 → 6.75 ms**（约 **206×**）。两次 HIT 均为零 LLM 调用。[缓存观测](docs/assets/portfolio/session-cache.svg)
+
+### 5. 可靠运行时与知识工作台
+
+**问题。** 查询和维护若各自加载模型、操作索引，容易发生资源竞争和状态漂移。
+
+**设计与实现。** One RAG Engine, One Runtime Owner。`ApplicationComposition` 组装共享的本地 CUDA 模型，`ApplicationCoordinator` 结合 `RuntimeGate` 与 `ResourceGuard` 管理准入、维护和取消后的资源结算。FastAPI、CLI 与 SSE 提供统一入口。
+
+**证据与取舍。** 工作台展示真实进度、引用和缓存状态。浏览器验证覆盖查询取消、后续恢复与跨会话隔离。[运行时](docs/assets/portfolio/README.md#统一运行时) · [工作台图集](docs/workbench.md)
+
+## 选取的工程结果
+
+| 测量 | 结果 | 对应范围 |
+| --- | --- | --- |
+| 表格上下文相关性 | 0.218503 → 0.959762 | 一个目标表格查询，受控 BGE A/B，重复 3 次 |
+| 精确会话缓存 | 535× / 206× | 两个独立会话各一组 MISS/HIT SSE 配对 |
+| DeepEval Faithfulness | 0.9917 | n=20 |
+| DeepEval Answer Relevancy | 0.9273 | n=20 |
+
+![表格上下文 A/B 相关性分数](docs/assets/portfolio/table-context.svg)
+
+[缓存延迟图](docs/assets/portfolio/session-cache.svg) · [回答质量图](docs/assets/portfolio/answer-quality.svg) · [方法、样本、完整评测覆盖与限制](docs/experiments/EXPERIMENT_REPORT.zh-CN.md)
+
+## 快速开始
+
+在 Linux / WSL2 上准备 Python 3.11、uv、Docker Compose 和支持 CUDA 12.6 的 NVIDIA GPU。按照[启动指南](docs/web-demo-launch.md)配置本地基础设施、预置锁定模型并准备私有运行配置。运行配置包含知识目录和生成提供方凭据。
 
 ```bash
-# Core + local CUDA Qwen/BGE embedding & reranker stack
 uv sync --frozen --group indexing-embedding
-
-# Optional parser groups if ingesting DOCX/XLSX or PDF files
-uv sync --frozen --group indexing-embedding --group parsing-docling --group parsing-mineru
-```
-
-### 2. Infrastructure & Pre-Staged Offline Models
-
-```bash
-cp deploy/local/.env.example deploy/local/.env
-chmod 600 deploy/local/.env
-# Edit deploy/local/.env to replace POSTGRES_PASSWORD, MINIO_ROOT_USER, MINIO_ROOT_PASSWORD, and SEARXNG_SECRET
-
 make infra-up
-make infra-wait
-make migrate
+UV_NO_SYNC=1 make infra-wait migrate
+uv run --no-sync atlasrag serve --config /path/to/atlasrag-runtime.json
+# 在另一终端发布当前知识目录，再打开 http://127.0.0.1:8000/
+uv run --no-sync atlasrag sync
+uv run --no-sync atlasrag ask --stream "What does my knowledge base say about telemetry ports?"
 ```
 
-Pre-download the pinned local HuggingFace revisions once (`ApplicationComposition.start()` runs with `allow_download=False`):
+使用 DOCX/XLSX 或 PDF 时，在依赖安装中加入指南列出的解析依赖组。
 
-```bash
-uv run --frozen --group indexing-embedding python -c '
-from huggingface_hub import snapshot_download
-from atlasrag.providers.embedding.qwen import QWEN_MODEL_ID, QWEN_REVISION, _ASSETS
-from atlasrag.providers.reranker.bge import BGE_RERANKER_ASSETS, BGE_RERANKER_MODEL_ID, BGE_RERANKER_REVISION
+## 仓库与版本
 
-snapshot_download(repo_id=QWEN_MODEL_ID, revision=QWEN_REVISION, allow_patterns=_ASSETS)
-snapshot_download(repo_id=BGE_RERANKER_MODEL_ID, revision=BGE_RERANKER_REVISION, allow_patterns=BGE_RERANKER_ASSETS)
-'
-```
+| 路径 | 内容 |
+| --- | --- |
+| [src/atlasrag](src/atlasrag) | 文档构建、检索编排、运行时、CLI 和 Web 工作台 |
+| [deploy/local](deploy/local) | 本地基础设施 |
+| [tests](tests) · [benchmarks](benchmarks) | 工程验证与独立评测工具 |
+| [docs](docs/README.md) | 启动、架构、实验、工作台和扩展说明 |
 
-### 3. Launch, Sync, Query, & Shutdown
-
-Supply a local `RuntimeConfig` JSON file outside Git with `"representation_version": "representation-v2"` under `"part_i"` (see [`docs/web-demo-launch.md`](docs/web-demo-launch.md) for the complete schema and `ATLASRAG_CONFIG_JSON` secret injection):
-
-```bash
-# Terminal 1: start the loopback application server + same-origin Web Demo
-HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 LANGSMITH_TRACING=false \
-uv run --frozen --group indexing-embedding atlasrag serve \
-  --config /path/to/atlasrag-runtime.json \
-  --host 127.0.0.1 \
-  --port 8000
-
-# Terminal 2: verify health, sync knowledge directory, query via CLI, and shut down cleanly
-uv run --frozen atlasrag health --ready
-uv run --frozen atlasrag status --refresh
-uv run --frozen atlasrag sync
-uv run --frozen atlasrag ask --stream "Summarize the telemetry port configuration."
-# Open http://127.0.0.1:8000/ in your browser for the Web Demo UI
-
-# Graceful shutdown (verifies CLEAN_SHUTDOWN receipt)
-uv run --frozen atlasrag stop
-```
-
-## Setup (Offline Development & Verification)
-
-CPU-only offline verification uses the locked default environment without GPU or parser SDKs:
-
-```bash
-uv sync --frozen
-```
-
-## Validation
-
-```bash
-make verify
-```
-
-`make verify` is secret-free, CPU-only, and service-free (`ruff format --check .`, `ruff check .`, `mypy src/atlasrag scripts tests`, `scripts/check_import_boundaries.py`, `scripts/check_forbidden_tracked_files.py`, and offline `pytest`).
-
-### Stage Verification Targets
-
-- **Stage 2:** `make stage2-verify` (copy `deploy/local/.env.example` to `deploy/local/.env` first)
-- **Stage 3:** `make test-stage3`, `make test-stage3-integration`, `make stage3-verify`, `make stage3-parser-smoke`
-- **Stage 4:** `make test-stage4`, `make test-stage4-integration`, `make stage4-verify`, `make stage4-model-smoke`
-- **Stage 5:** `make test-stage5`, `make test-stage5-integration`, `make stage5-verify`
-- **Stage 6:** `make test-stage6`, `make test-stage6-integration`, `make stage6-verify`, `make stage6-model-smoke`
-- **Stage 7:** `make test-stage7`, `make test-stage7-integration`, `make stage7-verify`, `make stage7-provider-smoke`
-- **Stage 8:** `make test-stage8`, `make test-stage8-integration`, `make stage8-verify`, `make stage8-provider-smoke`
-- **Stage 9:** `make test-stage9`, `make stage9-verify`
-- **Stage 10:** `make test-stage10`, `make test-stage10-integration`, `make stage10-verify`
-- **Stage 11:** `make test-stage11`, `make test-stage11-integration`, `make stage11-verify`
-- **Stage 12:** `make test-stage12-js`, `make test-stage12`, `make test-stage12-browser`, `make test-stage12-integration`, `make stage12-verify`
-
-Ordinary `make verify` remains network-free, Docker-free, parser-SDK-free,
-model-free, and independent of PostgreSQL, Redis, Milvus, and SearXNG.
-
-## Stage-based development
-
-Each stage is developed on its own branch, stays within its declared scope, and
-must pass the repository verification gate before publication. See
-[`docs/stages/README.md`](docs/stages/README.md) for the workflow.
+[**文档入口**](docs/README.md) · [v1.0.0说明](docs/releases/v1.0.0.zh-CN.md) · [变更日志](CHANGELOG.md) · [MIT 许可证](LICENSE)

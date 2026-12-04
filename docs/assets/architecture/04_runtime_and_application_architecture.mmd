@@ -1,0 +1,10 @@
+flowchart TB
+    LOCK["RuntimeOwnershipLock<br/>~/.local/state/atlasrag/runtime.lock (Linux FLOCK + /proc/<pid>/fdinfo)"] --> COMP["ApplicationComposition.start()<br/>加载离线 Qwen3+BGE · 连接 PG/Milvus/Redis · 校验 pipeline_fingerprint"]
+    COMP --> RES["SharedResources & ResourceGuard<br/>GPU 信号量 (gpu_concurrency) 通过单运行时资源治理降低并发资源竞争"]
+    RES --> GATE["ApplicationCoordinator & RuntimeGate 状态机<br/>STARTING -> SERVING <-> MAINTENANCE / BLOCKED -> SHUTTING_DOWN<br/>MaintenanceLease 前阻塞准入并等待 active_queries 排空"]
+    GATE --> BARRIER["CacheFreshnessBarrier<br/>校验 runtime_metadata.query_cache_invalidation_required<br/>TRUSTED (轮换 QUERY_WRITE_FENCE_KEY) vs BYPASSED"]
+    GATE --> SERVER["FastAPI Pure ASGI Server (127.0.0.1 Loopback)<br/>_LocalSecurityMiddleware (Host/Origin/CSRF) + _RequestBodyLimitMiddleware"]
+    SERVER --> DATA_PL["数据面 (/api/v1/sessions, /query, /query/stream, /health/*, /status)<br/>Web UI 与 CLI 共享只读查询与 SSE"]
+    SERVER --> CTRL_PL["控制面 (/api/v1/control/{sync,recover,operations,shutdown})<br/>严格要求 CLI 0o600 control.token Bearer 鉴权"]
+    DATA_PL --> CANCEL["断开与取消监督<br/>AbortController -> _watch_http_disconnect -> DisconnectSignal<br/>InFlightTaskRegistry 等待任务彻底 settled 释放"]
+    CTRL_PL --> STOP["atlasrag stop<br/>关闭服务 · 校验 CLEAN_SHUTDOWN 回执 · 释放 runtime.lock"]

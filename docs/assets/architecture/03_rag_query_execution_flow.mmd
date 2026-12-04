@@ -1,0 +1,22 @@
+flowchart TD
+    REQ["UserTurnRequest<br/>session_id · query · QueryFilters (file_name, source_type, sheet_name)"] --> C_LOOKUP["SessionQueryCache.lookup_with_status<br/>atlasrag:query:{session_id}:{runtime_fp}:{req_hash}"]
+    C_LOOKUP -->|"Cache HIT (Fence 有效)"| FAST["跳过 RagCore 与 LLM<br/>SSE: ACCEPTED -> FINAL"]
+    C_LOOKUP -->|"Cache MISS / BYPASSED"| QC["construct_query (仅首轮执行 1 次)<br/>DeepSeek Query Construction + QueryFilters<br/>产出 base_local_request 与 current_local_request"]
+    QC --> SCOPE["local_evidence: Scope & Filter 编译<br/>PublishedRevisionSnapshot + RetrievalFilterCompiler<br/>仅检索已发布 current_revision_id 的 TEXT_CHILD 与 TABLE"]
+    SCOPE --> HYBRID["Milvus Dense HNSW (Top-20) + BM25 (Top-20)<br/>RRF 融合 (rrf_k=60; 无重排时 fallback minimum_rrf_score>=0.03)"]
+    HYBRID --> RERANK["BAAI/bge-reranker-v2-m3 (cuda:0 FP16) + ParentContextService<br/>Top-20 -> Top-5 · TEXT_PARENT source_anchor=None | TABLE 保留 SourceAnchor"]
+    RERANK --> SUFF["DeterministicEvidenceSufficiency (规则路由阈值, 非校准概率)<br/>RERANKER: >=0.5 SUFFICIENT | 0.2<score<0.5 AMBIGUOUS | <=0.2 INSUFFICIENT<br/>RRF Fallback: fusion_score>=0.03 SUFFICIENT, 否则 INSUFFICIENT"]
+    SUFF --> ROUTE{"CorrectiveRoutingService (max_retries=1)<br/>route_local_evidence"}
+    ROUTE -->|"SUFFICIENT -> ANSWER"| BLD_ANS["build_answer_input<br/>汇总 local_evidence (+ 可选 web_evidence)"]
+    ROUTE -->|"RETRY_LOCAL (至多 1 轮 · 不重写 Query)<br/>AMBIGUOUS/INSUFFICIENT -> prepare_retry"| RETRY["prepare_retry 更新 current_local_request<br/>保留 original_query; 若有 file_name 则置 None 软放宽<br/>AMBIGUOUS 恢复 base.original_query -> 返回 local_evidence"]
+    RETRY --> SCOPE
+    ROUTE -->|"WEB (生产代码保留; Stage 12 Live 验收 DEFERRED)"| WEB_NODE["web_evidence (WebEvidenceRunner)<br/>SearxngSearchProvider -> SafeHttpFetcher -> Sanitized Web Evidence"]
+    WEB_NODE --> BLD_ANS
+    BLD_ANS --> HAS_EV{"after_answer_input<br/>local_evidence 或 web_evidence 非空?"}
+    HAS_EV -->|"Yes"| ANS["answer (DeepSeek Generation + CitationResolver [L*]/[W*])"]
+    HAS_EV -->|"No (双路均无可用证据)"| SAFE_FAIL["safe_failure (degraded=True)<br/>固定安全拒答 + citations=()"]
+    ANS & SAFE_FAIL --> FINALIZE["finalize_result (RagCoreResult)"]
+    FINALIZE --> C_WRITE{"cache_write 条件检查<br/>web_invoked==False & 非降级 & Fence 匹配?"}
+    C_WRITE -->|"Yes"| STORE["有界回写 Redis Session Query Cache"]
+    C_WRITE -->|"No (Web 参与 / Safe Failure / 降级)"| SKIP["BYPASS (禁止污染缓存)"]
+    STORE & SKIP --> OUT["SSE Final Event (FINAL)"]

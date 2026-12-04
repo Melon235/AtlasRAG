@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="860" viewBox="0 0 1480 860">
+  <defs>
+    <style>
+      text { font-family: 'Microsoft YaHei', 'Noto Sans SC', 'PingFang SC', 'Segoe UI', 'DejaVu Sans', sans-serif; }
+      .mono { font-family: 'Cascadia Code', 'Consolas', 'DejaVu Sans Mono', monospace; }
+    </style>
+    <filter id="shadow" x="-3%" y="-3%" width="106%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b91c1c"/>
+    </marker>
+  </defs>
+  <rect width="1480" height="860" fill="#f8fafc"/>
+  <rect x="0" y="0" width="1480" height="74" fill="#0f172a"/>
+  <text x="36" y="34" fill="#ffffff" font-size="20" font-weight="700">05 · 未来 MCP 集成与企业安全边界架构 (Stage 13 外部服务商交接蓝图)</text>
+  <text x="36" y="57" fill="#cbd5e1" font-size="12.5">Future Work — External Provider Implementation Required · Trusted Auth -&gt; Effective Scope -&gt; Local Retrieval/Cache -&gt; Canonical Revalidation -&gt; Publication</text>
+  <rect x="1246" y="22" width="198" height="28" rx="14" fill="#b45309"/><text x="1345.0" y="40" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">Future Work · ADR-003</text>
+
+<rect x="36" y="96" width="260" height="516" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6"/><text x="52" y="120" fill="#1e3a8a" font-size="13.5" font-weight="700">企业调用方 (MCP Host)</text>
+<rect x="54" y="146" width="224" height="134" rx="9" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 63 146 H 269 A 9 9 0 0 1 278 155 V 176 H 54 V 155 A 9 9 0 0 1 63 146 Z" fill="#1d4ed8"/>
+  <text x="166.0" y="166" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">企业 AI 平台 / MCP Client</text>
+  <text x="166.0" y="194" text-anchor="middle" fill="#334155" font-size="11.4">发起 JSON-RPC 工具调用</text>
+  <text x="166.0" y="211" text-anchor="middle" fill="#334155" font-size="11.4">携带企业可信身份令牌</text>
+  <text x="166.0" y="228" text-anchor="middle" fill="#334155" font-size="11.4">注意: 客户端自报 session_id</text>
+  <text x="166.0" y="245" text-anchor="middle" fill="#334155" font-size="11.4">或域参数绝非鉴权凭据</text>
+<rect x="54" y="316" width="224" height="130" rx="9" fill="#ffffff" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 63 316 H 269 A 9 9 0 0 1 278 325 V 346 H 54 V 325 A 9 9 0 0 1 63 316 Z" fill="#334155"/>
+  <text x="166.0" y="336" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">独立会话与接口约束</text>
+  <text x="166.0" y="364" text-anchor="middle" fill="#334155" font-size="11.4">拟定核心工具 (Proposed):</text>
+  <text x="166.0" y="381" text-anchor="middle" fill="#334155" font-size="11.4">  search_domain_docs</text>
+  <text x="166.0" y="398" text-anchor="middle" fill="#334155" font-size="11.4">独立 mcp_* 会话命名空间</text>
+  <text x="166.0" y="415" text-anchor="middle" fill="#334155" font-size="11.4">与 Web UI (web_*) 彻底解耦</text>
+<rect x="54" y="480" width="224" height="108" rx="9" fill="#f0fdf4" stroke="#15803d" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="166.0" y="503" text-anchor="middle" fill="#0f172a" font-size="13.5" font-weight="700">结构化本地证据交付</text>
+  <text x="166.0" y="523" text-anchor="middle" fill="#334155" font-size="11.4">仅返回经二次核验的本地</text>
+  <text x="166.0" y="540" text-anchor="middle" fill="#334155" font-size="11.4">结构化证据 (doc/rev/chunk)</text>
+  <text x="166.0" y="557" text-anchor="middle" fill="#334155" font-size="11.4">不泄露无权文档存在与否</text>
+<rect x="324" y="96" width="592" height="516" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="7 5"/><text x="340" y="120" fill="#92400e" font-size="13.5" font-weight="700">Stage 13 外部服务商待实现层 [Future Work · 虚线隔离边界]</text>
+<rect x="348" y="138" width="544" height="88" rx="9" fill="#ffffff" stroke="#d97706" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 357 138 H 883 A 9 9 0 0 1 892 147 V 168 H 348 V 147 A 9 9 0 0 1 357 138 Z" fill="#b45309"/>
+  <text x="620.0" y="158" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">1. Trusted Caller Authorization (零信任服务端鉴权)</text>
+  <text x="620.0" y="186" text-anchor="middle" fill="#334155" font-size="11.4">校验企业身份凭据，解析真实 Principal / Groups / Clearance Ceiling</text>
+  <text x="620.0" y="203" text-anchor="middle" fill="#334155" font-size="11.4">缺省或失效凭据一律 Fail-Closed (DENIED)，严禁回退匿名公开域</text>
+<rect x="348" y="242" width="544" height="102" rx="9" fill="#ffffff" stroke="#d97706" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 357 242 H 883 A 9 9 0 0 1 892 251 V 272 H 348 V 251 A 9 9 0 0 1 357 242 Z" fill="#b45309"/>
+  <text x="620.0" y="262" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">2. Effective Scope Builder（服务端权限交集 + 前置过滤）</text>
+  <text x="620.0" y="290" text-anchor="middle" fill="#334155" font-size="11.4">effective_domains = authorized_domains ∩ requested_domains</text>
+  <text x="620.0" y="307" text-anchor="middle" fill="#334155" font-size="11.4">effective_classification &lt;= caller_clearance；为空则直接 DENIED/EMPTY</text>
+  <text x="620.0" y="324" text-anchor="middle" fill="#334155" font-size="11.4">将域/密级/Document ACL 下推为 Dense 与 BM25 等价硬前置过滤</text>
+<rect x="348" y="360" width="544" height="114" rx="9" fill="#ffffff" stroke="#d97706" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 357 360 H 883 A 9 9 0 0 1 892 369 V 390 H 348 V 369 A 9 9 0 0 1 357 360 Z" fill="#b45309"/>
+  <text x="620.0" y="380" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">3. 权限感知证据缓存 (Permission-Aware Evidence Cache)</text>
+  <text x="620.0" y="408" text-anchor="middle" fill="#334155" font-size="10.8">Key: acl_scope_hash + domain_epochs_digest + runtime_fp + req_hash</text>
+  <text x="620.0" y="425" text-anchor="middle" fill="#334155" font-size="10.8">PostgreSQL 为 domain_epoch 唯一权威（缺失 epoch 严禁赋默认值，直接 BYPASS）</text>
+  <text x="620.0" y="442" text-anchor="middle" fill="#334155" font-size="10.8">仅依赖 Redis Epoch 摘要本身不足以防竞态 —— HIT 返回前与写入前均须复验</text>
+<rect x="348" y="490" width="544" height="102" rx="9" fill="#f0fdf4" stroke="#15803d" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 357 490 H 883 A 9 9 0 0 1 892 499 V 520 H 348 V 499 A 9 9 0 0 1 357 490 Z" fill="#15803d"/>
+  <text x="620.0" y="510" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">4. Canonical PG Revalidation &amp; Publication（二次核验发布）</text>
+  <text x="620.0" y="538" text-anchor="middle" fill="#334155" font-size="10.8">在重排前、父上下文展开前、Cache HIT 返回前与最终发布前复验规范 ACL</text>
+  <text x="620.0" y="555" text-anchor="middle" fill="#334155" font-size="10.8">禁止使用 Milvus 过期派生标签绕过鉴权；严格区分 OK / EMPTY / DENIED / DEGRADED</text>
+  <text x="620.0" y="572" text-anchor="middle" fill="#334155" font-size="10.8">不返回或缓存 DENIED / 降级 / 残缺 / 未对账状态的结果</text>
+<rect x="944" y="96" width="500" height="516" rx="12" fill="#f0fdf4" stroke="#86efac" stroke-width="1.6"/><text x="960" y="120" fill="#14532d" font-size="13.5" font-weight="700">复用 AtlasRAG 本地检索核心与数据迁移底座</text>
+<rect x="968" y="138" width="452" height="98" rx="9" fill="#ffffff" stroke="#15803d" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 977 138 H 1411 A 9 9 0 0 1 1420 147 V 168 H 968 V 147 A 9 9 0 0 1 977 138 Z" fill="#15803d"/>
+  <text x="1194.0" y="158" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">One Runtime Owner（共用单运行时与 GPU 资源）</text>
+  <text x="1194.0" y="186" text-anchor="middle" fill="#334155" font-size="11.4">共用 ApplicationCoordinator · RuntimeGate · ResourceGuard</text>
+  <text x="1194.0" y="203" text-anchor="middle" fill="#334155" font-size="11.4">维护/停机排空协同生效，不重起第二套 Qwen/BGE 实例</text>
+<rect x="968" y="256" width="452" height="152" rx="9" fill="#ffffff" stroke="#0f766e" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 977 256 H 1411 A 9 9 0 0 1 1420 265 V 286 H 968 V 265 A 9 9 0 0 1 977 256 Z" fill="#0f766e"/>
+  <text x="1194.0" y="276" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">授权本地检索执行核（不经过 RagCore 回答/Web 链）</text>
+  <text x="1194.0" y="304" text-anchor="middle" fill="#334155" font-size="10.9">直接复用 LocalEvidenceRunner 底层能力（Dense + BM25 + RRF + BGE）</text>
+  <text x="1194.0" y="321" text-anchor="middle" fill="#334155" font-size="10.9">保持原始查询或显式批准的本地规则变换，禁止 DeepSeek 重写</text>
+  <text x="1194.0" y="338" text-anchor="middle" fill="#334155" font-size="10.9">ParentContextService 维持 TEXT_PARENT source_anchor=None</text>
+  <text x="1194.0" y="355" text-anchor="middle" fill="#334155" font-size="10.9">无托管 LLM 调用需求（search_domain_docs 仅发布已核验证据）</text>
+<rect x="968" y="428" width="452" height="164" rx="9" fill="#ffffff" stroke="#6b21a8" stroke-width="1.5" filter="url(#shadow)"/>
+  <path d="M 977 428 H 1411 A 9 9 0 0 1 1420 437 V 458 H 968 V 437 A 9 9 0 0 1 977 428 Z" fill="#6b21a8"/>
+  <text x="1194.0" y="448" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">服务商须新增并验证的 ACL Schema 与重索引支持</text>
+  <text x="1194.0" y="476" text-anchor="middle" fill="#334155" font-size="10.8">注：现行 recover 尚不支持任意未来 ACL Milvus Schema！</text>
+  <text x="1194.0" y="493" text-anchor="middle" fill="#334155" font-size="10.8">PG 17.8: 新增 ACL/域/密级列 + domain_security_state + Alembic 迁移</text>
+  <text x="1194.0" y="510" text-anchor="middle" fill="#334155" font-size="10.8">Milvus atlas_chunks (dynamic=false): 升级 Schema + 全量重建与 Exact-Set 核验</text>
+  <text x="1194.0" y="527" text-anchor="middle" fill="#334155" font-size="10.8">支持迁移回滚、未分类老文档 Fail-Closed 保护及缓存同步失效</text>
+<rect x="36" y="636" width="1408" height="174" rx="12" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="7 5"/><text x="52" y="660" fill="#991b1b" font-size="13.5" font-weight="700">ADR-003 强制隔离红线：未来企业 MCP 彻底切断外网搜索、Web 回退与未授权模型调用</text>
+<rect x="64" y="676" width="428" height="114" rx="9" fill="#ffffff" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="278.0" y="699" text-anchor="middle" fill="#b91c1c" font-size="13.5" font-weight="700">X 切断完整 RagCore 生成与 Web 回退链</text>
+  <text x="278.0" y="719" text-anchor="middle" fill="#334155" font-size="11.4">Future MCP 适配器物理独立于 RagCoreSubgraph</text>
+  <text x="278.0" y="736" text-anchor="middle" fill="#334155" font-size="11.4">的 Answer 生成与 Web 分支；本地 INSUFFICIENT 时</text>
+  <text x="278.0" y="753" text-anchor="middle" fill="#334155" font-size="11.4">返回显式有界状态，绝对不隐式转入 SearXNG</text>
+<rect x="526" y="676" width="428" height="114" rx="9" fill="#ffffff" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="740.0" y="699" text-anchor="middle" fill="#b91c1c" font-size="13.5" font-weight="700">X 严禁暴露外网工具或外部网页抓取</text>
+  <text x="740.0" y="719" text-anchor="middle" fill="#334155" font-size="11.4">禁止暴露 search_external_evidence 或任何等效工具</text>
+  <text x="740.0" y="736" text-anchor="middle" fill="#334155" font-size="11.4">仓库保留的 SearXNG 与 SafeHttpFetcher 仅作历史代码</text>
+  <text x="740.0" y="753" text-anchor="middle" fill="#334155" font-size="11.4">留存；MCP 进程在网络层应保持 0 次外网请求</text>
+<rect x="988" y="676" width="428" height="114" rx="9" fill="#ffffff" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="1202.0" y="699" text-anchor="middle" fill="#b91c1c" font-size="13.5" font-weight="700">X 严禁未授权 LLM 与内部查询外泄</text>
+  <text x="1202.0" y="719" text-anchor="middle" fill="#334155" font-size="11.4">search_domain_docs 检索不依赖外网 DeepSeek 重写</text>
+  <text x="1202.0" y="736" text-anchor="middle" fill="#334155" font-size="11.4">内部查询文本、领域身份、ACL 元数据与规范分块</text>
+  <text x="1202.0" y="753" text-anchor="middle" fill="#334155" font-size="11.4">绝对禁止发往任何未授权公网模型或第三方服务端点</text>
+<line x1="278" y1="184" x2="348" y2="184" stroke="#1d4ed8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="264.4" y="166.0" width="97.2" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="313.0" y="178.0" text-anchor="middle" fill="#1d4ed8" font-size="11" font-weight="600">MCP Request</text>
+<line x1="620" y1="226" x2="620" y2="242" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+<line x1="620" y1="344" x2="620" y2="360" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+<line x1="620" y1="474" x2="620" y2="490" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+<path d="M 348 541 H 278" fill="none" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+  <rect x="241.8" y="513" width="140.4" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="312" y="525" text-anchor="middle" fill="#15803d" font-size="11" font-weight="600">Verified Evidence</text>
+<line x1="892" y1="184" x2="968" y2="184" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+  <rect x="881.4" y="166.0" width="97.2" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="930.0" y="178.0" text-anchor="middle" fill="#15803d" font-size="11" font-weight="600">Coordinator</text>
+<line x1="892" y1="294" x2="968" y2="294" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+  <rect x="867.0" y="276.0" width="126.0" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="930.0" y="288.0" text-anchor="middle" fill="#0f766e" font-size="11" font-weight="600">Hard Pre-Filter</text>
+<line x1="892" y1="534" x2="968" y2="510" stroke="#6b21a8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="852.6" y="483" width="154.8" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="930" y="495" text-anchor="middle" fill="#6b21a8" font-size="11" font-weight="600">Canonical ACL Check</text>
+<path d="M 620 592 V 636" fill="none" stroke="#b91c1c" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-red)"/>
+  <rect x="637.0" y="606" width="162.0" height="17" rx="4" fill="#f8fafc" fill-opacity="0.94"/>
+  <text x="718" y="618" text-anchor="middle" fill="#b91c1c" font-size="11" font-weight="600">ZERO WEB / ZERO LEAK</text>
+<text x="36" y="838" fill="#64748b" font-size="11.5">Boundary Authority: ADR-003 (Strictly Local-Knowledge-Only) &amp; docs/handover/AtlasRAG_MCP开发技术交接文档.md.</text>
+</svg>

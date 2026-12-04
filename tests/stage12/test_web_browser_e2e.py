@@ -270,6 +270,9 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_a.wait_for_function(
                     "() => document.getElementById('session-id-display').textContent.startsWith('web_')"
                 )
+                assert page_a.locator("#runtime-badge").text_content() == "运行就绪"
+                assert page_a.locator("html").get_attribute("lang") == "zh-CN"
+                page_a.click("#language-btn")
                 assert page_a.locator("#runtime-badge").text_content() == "Ready"
                 session_a = page_a.locator("#session-id-display").text_content()
                 assert session_a is not None and session_a.startswith("web_")
@@ -286,7 +289,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_a.fill("#query-input", raw_q1)
                 page_a.click("#submit-btn")
                 page_a.wait_for_function(
-                    "() => document.getElementById('query-state-badge').textContent === 'Completed'"
+                    "() => document.getElementById('query-state-badge').dataset.state === 'Completed'"
                 )
                 assert page_a.locator("#cache-status-display").text_content() == "MISS"
                 assert "port 9443" in (
@@ -314,13 +317,12 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_a.click("#submit-btn")
                 page_a.wait_for_function(
                     f"() => document.getElementById('trace-id-display').textContent !== {trace_a1!r} "
-                    "&& document.getElementById('query-state-badge').textContent === 'Completed'"
+                    "&& document.getElementById('query-state-badge').dataset.state === 'Completed'"
                 )
                 assert page_a.locator("#cache-status-display").text_content() == "HIT"
-                progress_texts = page_a.locator("#progress-list li").all_text_contents()
-                assert all(
-                    "DENSE" not in t and "RERANKER" not in t for t in progress_texts
-                )
+                assert page_a.locator("#progress-list li").evaluate_all(
+                    "(rows) => rows.map((row) => row.dataset.stage)"
+                ) == ["ACCEPTED", "CACHE_RETURN"]
                 _save_screenshot(page_a, "02_redis_cache_hit")
 
                 # 3. Independent Tab B & opener-opened Tab C get disjoint web_* sessions.
@@ -351,7 +353,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_b.fill("#query-input", raw_q1)
                 page_b.click("#submit-btn")
                 page_b.wait_for_function(
-                    "() => document.getElementById('query-state-badge').textContent === 'Completed'"
+                    "() => document.getElementById('query-state-badge').dataset.state === 'Completed'"
                 )
                 assert page_b.locator("#cache-status-display").text_content() == "MISS"
 
@@ -359,7 +361,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_b.click("#submit-btn")
                 page_b.wait_for_function(
                     f"() => document.getElementById('trace-id-display').textContent !== {trace_b1!r} "
-                    "&& document.getElementById('query-state-badge').textContent === 'Completed'"
+                    "&& document.getElementById('query-state-badge').dataset.state === 'Completed'"
                 )
                 assert page_b.locator("#cache-status-display").text_content() == "HIT"
                 page_b.close()
@@ -369,6 +371,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_a.wait_for_function(
                     "() => document.getElementById('session-id-display').textContent.startsWith('web_')"
                 )
+                page_a.click("#language-btn")
                 session_a_reloaded = page_a.locator(
                     "#session-id-display"
                 ).text_content()
@@ -379,7 +382,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_a.fill("#query-input", "xss-adversarial")
                 page_a.click("#submit-btn")
                 page_a.wait_for_function(
-                    "() => document.getElementById('query-state-badge').textContent === 'Completed'"
+                    "() => document.getElementById('query-state-badge').dataset.state === 'Completed'"
                 )
                 assert page_a.evaluate("() => window.__xss") is None
                 assert (
@@ -423,7 +426,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_a.click("#submit-btn")
                 page_a.wait_for_function(
                     "() => document.getElementById('trace-id-display').textContent === 't_adv_url' "
-                    "&& document.getElementById('query-state-badge').textContent === 'Completed'"
+                    "&& document.getElementById('query-state-badge').dataset.state === 'Completed'"
                 )
                 assert page_a.locator("#web-citations-list a").count() == 0
                 assert "[unsafe URL blocked]" in (
@@ -437,7 +440,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_a.click("#submit-btn")
                 page_a.wait_for_function(
                     "() => document.getElementById('trace-id-display').textContent !== '—' "
-                    "&& document.getElementById('query-state-badge').textContent === 'Query in progress'"
+                    "&& document.getElementById('query-state-badge').dataset.state === 'Query in progress'"
                 )
                 page_a.click("#cancel-btn")
                 assert (
@@ -452,7 +455,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 page_a.fill("#query-input", "follow-up after cancel")
                 page_a.click("#submit-btn")
                 page_a.wait_for_function(
-                    "() => document.getElementById('query-state-badge').textContent === 'Completed'"
+                    "() => document.getElementById('query-state-badge').dataset.state === 'Completed'"
                 )
                 deadline = time.monotonic() + 5.0
                 while state.cancelled_queries < 1 and time.monotonic() < deadline:
@@ -471,6 +474,7 @@ def test_real_chromium_web_demo_flows_and_security() -> None:
                 # 8. RuntimeMode transitions (BLOCKED & MAINTENANCE) disable submit.
                 assert state.coordinator is not None
                 state.coordinator.gate._mode = RuntimeMode.BLOCKED
+                page_a.click("#runtime-panel summary")
                 page_a.click("#refresh-status-btn")
                 page_a.wait_for_function(
                     "() => document.getElementById('runtime-badge').textContent === 'Blocked'"

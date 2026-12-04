@@ -1,6 +1,6 @@
 [project]
 name = "atlasrag"
-version = "0.0.0"
+version = "1.0.0"
 description = "Repository foundation for the architecture-governed AtlasRAG platform."
 readme = "README.md"
 requires-python = ">=3.11,<3.12"

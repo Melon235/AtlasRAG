@@ -908,7 +908,7 @@ test("WPA-F02: strict SSE parser & terminal commit regressions (cases 1-10)", as
       await controller.submitQuery();
       assert.equal(controller.getState().currentQueryState, "Failed", failMode);
       assert.equal(elements.cacheStatusDisplay.textContent, "—", failMode);
-      assert.ok(elements.answerBody.textContent.includes("Submit a question"), failMode);
+      assert.ok(elements.answerBody.textContent === "This query returned no answer.", failMode);
       const turns = controller.getState().recentTurns;
       assert.equal(turns.length, beforeTurns + 1, failMode);
       assert.equal(turns[0].state, "Failed", failMode);
@@ -928,7 +928,7 @@ test("WPA-F02: strict SSE parser & terminal commit regressions (cases 1-10)", as
     await cancelTermPromise;
     assert.equal(controller.getState().currentQueryState, "Cancelled");
     assert.equal(controller.getState().recentTurns[0].state, "Cancelled");
-    assert.ok(elements.answerBody.textContent.includes("Submit a question"));
+    assert.ok(elements.answerBody.textContent === "You can submit another question.");
 
     // Case 10: normal cache-HIT accepted/final commits cleanly after recovery.
     mode = "hit";
