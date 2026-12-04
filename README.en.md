@@ -4,7 +4,7 @@
 
 [简体中文](README.md) | English
 
-[![v1.0.0 candidate](https://img.shields.io/badge/version-v1.0.0_candidate-225a9e)](docs/releases/v1.0.0.en.md)
+[![v1.0.0](https://img.shields.io/badge/version-v1.0.0-225a9e)](https://github.com/Melon235/AtlasRAG/releases/tag/v1.0.0)
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-346796)](pyproject.toml)
 [![MIT License](https://img.shields.io/badge/license-MIT-267567)](LICENSE)
 
@@ -112,4 +112,4 @@ When indexing DOCX/XLSX or PDF, include the applicable parser dependency groups 
 | [tests](tests) · [benchmarks](benchmarks) | Engineering verification and isolated evaluation tools |
 | [docs](docs/README.en.md) | Launch, architecture, evidence, workbench, and extension guides |
 
-[**Documentation**](docs/README.en.md) · [v1.0.0 release candidate](docs/releases/v1.0.0.en.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
+[**Documentation**](docs/README.en.md) · [v1.0.0 release notes](docs/releases/v1.0.0.en.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)

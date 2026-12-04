@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md)
 
-[![v1.0.0 候选](https://img.shields.io/badge/version-v1.0.0_candidate-225a9e)](docs/releases/v1.0.0.zh-CN.md)
+[![v1.0.0](https://img.shields.io/badge/version-v1.0.0-225a9e)](https://github.com/Melon235/AtlasRAG/releases/tag/v1.0.0)
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-346796)](pyproject.toml)
 [![MIT License](https://img.shields.io/badge/license-MIT-267567)](LICENSE)
 
@@ -112,4 +112,4 @@ uv run --no-sync atlasrag ask --stream "What does my knowledge base say about te
 | [tests](tests) · [benchmarks](benchmarks) | 工程验证与独立评测工具 |
 | [docs](docs/README.md) | 启动、架构、实验、工作台和扩展说明 |
 
-[**文档入口**](docs/README.md) · [v1.0.0 候选说明](docs/releases/v1.0.0.zh-CN.md) · [变更日志](CHANGELOG.md) · [MIT 许可证](LICENSE)
+[**文档入口**](docs/README.md) · [v1.0.0说明](docs/releases/v1.0.0.zh-CN.md) · [变更日志](CHANGELOG.md) · [MIT 许可证](LICENSE)
