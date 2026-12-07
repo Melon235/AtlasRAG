@@ -2,9 +2,9 @@
 
 ![Overall system architecture](architecture.svg)
 
-总体图将运行时画成知识构建和问答的共同边界。缓存命中从精确查找直达已审阅响应。数据平面是两条处理链共同依赖的基础设施。
+知识工作台与 CLI 返回带引用的回答。扩展分支的 MCP 入口独立校验调用方，并通过共享运行时发布授权范围内的本地证据。
 
-The runtime owns both processing planes. The eligible cache path returns the reviewed response directly. The data plane supports both flows.
+The Workbench and CLI return reviewed answers. The MCP entrypoint on the extension branch verifies its caller and shares the local runtime to publish scoped evidence.
 
 [Mermaid source](architecture.mmd) · [Architecture manual](../../architecture/AtlasRAG_Complete_Final_Architecture_Design_Manual.md)
 
@@ -55,3 +55,11 @@ Publication and freshness checks govern delayed and concurrent work. Exact sessi
 The workbench uses same-origin FastAPI. The CLI handles privileged maintenance. The runtime owner coordinates admission, maintenance and cancellation settlement.
 
 [Mermaid](runtime.mmd) · [Runtime ownership](../../stages/stage-10-part-iv-application-runtime.md)
+
+## 企业级 MCP 知识服务 / Enterprise MCP Service
+
+![Enterprise MCP authorization and evidence publication](mcp.svg)
+
+共享运行时复用本地模型与索引。域权限和文档修订在进入重排、展开、缓存复用及最终交付时接受复验。
+
+The extension publishes local evidence with canonical provenance. Cache hits re-enter authorization before delivery. [Editable Mermaid](mcp.mmd) · [Implementation branch](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp)

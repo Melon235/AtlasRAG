@@ -1,6 +1,6 @@
 # AtlasRAG Architecture Diagram Sources & Regeneration
 
-This directory stores the 5 verified system architecture diagrams in three synchronized formats:
+The [current architecture and MCP evidence path](../portfolio/README.md) cover both maintained branches. This directory preserves the five release-era views and their regeneration inputs:
 - Editable **Mermaid source** (`*.mmd`)
 - Scalable **vector graphics** (`*.svg`)
 - High-resolution **2x PNG exports** (`*.png`)

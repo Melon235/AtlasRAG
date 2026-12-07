@@ -11,5 +11,4 @@
 | Inspect the workbench | [Controls, screenshot gallery, and capture provenance](workbench.en.md) |
 | Extend and maintain the project | [Architecture decisions and development archive](archive/README.md) · [Release notes](releases/v1.0.0.en.md) |
 | Prepare for a technical interview | [Portfolio résumé](portfolio/RESUME_PROJECT.en.md) |
-
-The separate [provider handover](handover/AtlasRAG_MCP开发技术交接文档.md) describes the proposed local-only MCP integration in Simplified Chinese.
+| Integrate the Enterprise MCP Service | [Operating modes and HTTP contract (Chinese)](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/stages/stage-13-report.md) · [Architecture](assets/portfolio/mcp.svg) |

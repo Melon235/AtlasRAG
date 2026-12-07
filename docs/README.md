@@ -11,5 +11,4 @@
 | 如何查看知识工作台？ | [操作说明、图集和截图来源](workbench.md) |
 | 如何扩展和维护？ | [架构决策与开发归档](archive/README.md) · [版本说明](releases/v1.0.0.zh-CN.md) |
 | 如何准备技术面试？ | [项目简历](portfolio/RESUME_PROJECT.zh-CN.md) · [技术访谈提纲](portfolio/INTERVIEW_GUIDE.zh-CN.md) |
-
-独立服务商交接见[本地知识检索 MCP 技术规范](handover/AtlasRAG_MCP开发技术交接文档.md)。
+| 如何接入企业级 MCP 服务？ | [运行模式与 HTTP 工具契约](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/stages/stage-13-report.md) · [架构图](assets/portfolio/mcp.svg) |
