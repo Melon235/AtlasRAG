@@ -154,7 +154,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_shared_client_flags(serve_parser, include_server_url=False)
 
     mcp_parser = subparsers.add_parser(
-        "mcp-serve", help="Serve the loopback directory MCP demonstration"
+        "mcp-serve",
+        help="Run the Enterprise MCP Service in Local Directory Mode on loopback.",
     )
     mcp_parser.add_argument("--host", default="127.0.0.1")
     mcp_parser.add_argument("--port", type=int, default=8102)

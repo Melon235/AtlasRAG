@@ -7,10 +7,11 @@ import json
 import os
 import re
 import stat
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from time import time_ns
 
 from atlasrag._canonical import canonical_sha256
 from atlasrag.domain.base import validate_domain_id
@@ -19,13 +20,15 @@ from atlasrag.domain.ingestion.source import (
     derive_document_id,
     derive_revision_id,
 )
+from atlasrag.mcp.parsers import parse_local_document
 
 DIRECTORY_PIPELINE = canonical_sha256("atlasrag-mcp-local-directory-v1")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _MAX_ENTRIES = 8192
 _MAX_DEPTH = 64
-_MAX_TEXT_BYTES = 4 * 1024 * 1024
-_MAX_CORPUS_BYTES = 16 * 1024 * 1024
+_MAX_DOC_BYTES = 8 * 1024 * 1024
+_MAX_TEXT_BYTES = _MAX_DOC_BYTES
+_MAX_CORPUS_BYTES = 64 * 1024 * 1024
 _SUFFIXES = {".md", ".txt", ".pdf", ".docx", ".xlsx"}
 
 
@@ -63,8 +66,9 @@ class DirectoryFile:
     mtime_ns: int
     content_hash: str
     revision_id: str
-    text: str | None
+    raw: bytes | None
     source_stat: os.stat_result
+    racy: bool = True
 
 
 def check_regular(info: os.stat_result) -> None:
@@ -81,8 +85,47 @@ def unchanged(before: os.stat_result, after: os.stat_result) -> bool:
     ) == (after.st_ctime_ns, after.st_mtime_ns, after.st_size, after.st_nlink)
 
 
+def timestamp_is_racy(info: os.stat_result, read_started_ns: int) -> bool:
+    # A read in the writer's timestamp tick cannot establish a stable stat-only cache entry.
+    return max(info.st_ctime_ns, info.st_mtime_ns) >= read_started_ns - 2_000_000_000
+
+
+def snapshot_matches(
+    parent: int, name: str, expected: os.stat_result, witness: bytes | None
+) -> bool:
+    current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if (
+        not stat.S_ISREG(current.st_mode)
+        or current.st_nlink != 1
+        or not unchanged(expected, current)
+    ):
+        return False
+    if witness is None:
+        return True
+    if len(witness) != expected.st_size:
+        return False
+    with os.fdopen(
+        os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent), "rb"
+    ) as stream:
+        before = os.fstat(stream.fileno())
+        if not unchanged(expected, before):
+            return False
+        for start in range(0, len(witness), 65536):
+            if (
+                stream.read(min(65536, len(witness) - start))
+                != memoryview(witness)[start : start + 65536]
+            ):
+                return False
+        if not unchanged(expected, os.fstat(stream.fileno())):
+            return False
+    return unchanged(expected, os.stat(name, dir_fd=parent, follow_symlinks=False))
+
+
 def scan_files_at(
-    root_fd: int, *, text_paths: Collection[str] | None = None
+    root_fd: int,
+    *,
+    text_paths: Collection[str] | None = None,
+    cached_stats: Mapping[str, DirectoryFile] | None = None,
 ) -> list[DirectoryFile]:
     documents: list[DirectoryFile] = []
     entries = 0
@@ -115,10 +158,7 @@ def scan_files_at(
                     stat.S_ISREG(listed.st_mode)
                     and Path(path).suffix.lower() in _SUFFIXES
                 ):
-                    if text_paths is not None and (
-                        path not in text_paths
-                        or Path(path).suffix.lower() not in {".md", ".txt"}
-                    ):
+                    if text_paths is not None and path not in text_paths:
                         continue
                     path = canonical_relative_source_path(path)
                     check_regular(listed)
@@ -131,39 +171,55 @@ def scan_files_at(
                         if not unchanged(listed, before):
                             raise ValueError("Document changed during scan")
                         size = before.st_size
-                        if text_paths is not None:
-                            if size > min(_MAX_TEXT_BYTES, remaining_text):
-                                raise ValueError("Published text exceeds scan limit")
-                            remaining_text -= size
-                        digest = hashlib.sha256()
-                        content = bytearray()
-                        remaining = size
-                        while remaining:
-                            block = stream.read(min(65536, remaining))
-                            if not block:
+                        if size > min(_MAX_DOC_BYTES, _MAX_TEXT_BYTES, remaining_text):
+                            raise ValueError("Published text exceeds scan limit")
+                        remaining_text -= size
+                        cached = cached_stats.get(path) if cached_stats else None
+                        same_stat = (
+                            cached is not None
+                            and cached.path == path
+                            and unchanged(cached.source_stat, before)
+                        )
+                        if cached is not None and same_stat and not cached.racy:
+                            documents.append(cached)
+                        else:
+                            racy = timestamp_is_racy(before, time_ns())
+                            content = stream.read(size)
+                            if len(content) != size:
                                 raise ValueError("Document changed during scan")
-                            digest.update(block)
-                            if text_paths is not None:
-                                content.extend(block)
-                            remaining -= len(block)
+                            if (
+                                cached is not None
+                                and same_stat
+                                and content == cached.raw
+                            ):
+                                documents.append(
+                                    cached
+                                    if racy
+                                    else replace(cached, raw=None, racy=False)
+                                )
+                            else:
+                                if racy and not snapshot_matches(
+                                    parent, entry.name, before, content
+                                ):
+                                    raise ValueError("Document changed during scan")
+                                digest = hashlib.sha256(content).hexdigest()
+                                documents.append(
+                                    DirectoryFile(
+                                        path,
+                                        before.st_mtime_ns,
+                                        digest,
+                                        derive_revision_id(
+                                            derive_document_id(path),
+                                            digest,
+                                            DIRECTORY_PIPELINE,
+                                        ),
+                                        content,
+                                        before,
+                                        racy,
+                                    )
+                                )
                         if not unchanged(before, os.fstat(stream.fileno())):
                             raise ValueError("Document changed during scan")
-                    if size:
-                        sha = digest.hexdigest()
-                        documents.append(
-                            DirectoryFile(
-                                path,
-                                before.st_mtime_ns,
-                                sha,
-                                derive_revision_id(
-                                    derive_document_id(path), sha, DIRECTORY_PIPELINE
-                                ),
-                                content.decode("utf-8")
-                                if text_paths is not None
-                                else None,
-                                before,
-                            )
-                        )
                 else:
                     continue
                 if not unchanged(
@@ -183,6 +239,9 @@ def sync_receipt(root: Path, domain: str, trace: str) -> str:
         docs = scan_files_at(fd)
     if not docs:
         raise ValueError("No supported documents")
+    for doc in docs:
+        assert doc.raw is not None
+        parse_local_document(doc.path, doc.raw)
     latest = max(docs, key=lambda doc: (doc.mtime_ns, doc.path))
     result = json.dumps(
         {

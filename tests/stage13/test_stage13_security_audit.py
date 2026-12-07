@@ -340,8 +340,10 @@ async def test_directory_snapshot_binds_manifest_generation(
         await runtime.get_states(["finance"])
     scan = directory_files.scan_files_at
 
-    def change_manifest(fd: int, *, text_paths: Collection[str]) -> list[DirectoryFile]:
-        files = scan(fd, text_paths=text_paths)
+    def change_manifest(
+        fd: int, *, text_paths: Collection[str], cached_stats: dict[str, DirectoryFile]
+    ) -> list[DirectoryFile]:
+        files = scan(fd, text_paths=text_paths, cached_stats=cached_stats)
         publish(tmp_path)
         return files
 

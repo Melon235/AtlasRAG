@@ -20,6 +20,8 @@ AtlasRAG 把文档正文和结构化表格构建为可检索的知识库，为�
 
 稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
 
+**当前分支包含企业级 MCP 知识服务实现。** [集成指南](docs/mcp/README.zh-CN.md) · [工具契约](docs/mcp/tool-contract.md) · [功能验证](docs/mcp/verification.md)
+
 ## 工程挑战与设计目标
 
 | 问题 | 设计目标 |

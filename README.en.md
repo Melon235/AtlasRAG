@@ -20,6 +20,8 @@ AtlasRAG builds a searchable knowledge base from structured documents and return
 
 The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
 
+**This checkout includes the Enterprise MCP Service.** [Quickstart](docs/mcp/quickstart.md) · [Tool contract](docs/mcp/tool-contract.md) · [Verification](docs/mcp/verification.md)
+
 ## Engineering challenges and goals
 
 | Challenge | Design goal |

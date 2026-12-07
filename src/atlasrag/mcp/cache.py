@@ -154,12 +154,25 @@ class RedisMcpEvidenceCache:
 
 
 class InMemoryMcpEvidenceCache:
-    _MAX_ENTRIES = 128
+    _MAX_ENTRIES = 512
 
-    def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
+    def __init__(
+        self, *, clock: Callable[[], float] = monotonic, max_entries: int = _MAX_ENTRIES
+    ) -> None:
+        if type(max_entries) is not int or max_entries < 1:
+            raise ValueError("max_entries must be a positive integer")
+        self._MAX_ENTRIES = max_entries
         self._clock = clock
         self.write_fence: str | None = uuid4().hex
         self._entries: dict[str, tuple[float, _Entry]] = {}
+
+    def discard_evidence_in(self, domains: set[str]) -> None:
+        if domains:
+            for key, (_, entry) in tuple(self._entries.items()):
+                if any(
+                    item.domain_id in domains for item in entry.response.evidence_items
+                ):
+                    del self._entries[key]
 
     async def get_write_fence(self) -> str | None:
         return self.write_fence

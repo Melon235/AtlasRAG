@@ -407,6 +407,8 @@ STAGE13_PRODUCTION_FILES = frozenset(
         "mcp/service.py",
         "mcp/server.py",
         "mcp/directory_files.py",
+        "mcp/parsers.py",
+        "mcp/_pdf.py",
         "mcp/local_runtime.py",
         "repositories/postgres/domain_security.py",
     }
