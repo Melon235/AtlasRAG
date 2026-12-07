@@ -22,11 +22,9 @@
 
 ### 2.1 Overall System Architecture (`01_overall_system_architecture`)
 
-![AtlasRAG Overall System Architecture](../assets/architecture/01_overall_system_architecture.png)
+![AtlasRAG](../assets/portfolio/architecture.svg)
 
-> Sources: [`01_overall_system_architecture.svg`](../assets/architecture/01_overall_system_architecture.svg) · [`01_overall_system_architecture.mmd`](../assets/architecture/01_overall_system_architecture.mmd)
-
-- **Clean Client Boundaries:** Stage 12 ships the same-origin Web Demo (`web_*` page-local memory sessions) and operational CLI (`/api/v1/control/*` protected by `0o600 control.token`); Stage 13 Enterprise MCP (`mcp_*`) is cleanly decoupled as future external-provider work under `ADR-003`.
+The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
 - **Focused Data Plane Roles:** PostgreSQL `17.8` (**no `pgvector`**) stores canonical metadata and chunks; Milvus `v2.6.20` (`atlas_chunks`, `enable_dynamic_field=false`) handles Dense HNSW + BM25 sparse search; Redis `8.2.10` stores fenced exact-request Query Cache and revision-scoped Parent Context Cache.
 
 ### 2.2 Document Ingestion, `representation-v2`, & Sync Flow (`02_ingestion_and_indexing_flow`)
@@ -52,7 +50,7 @@
   - Fallback RRF branch (`CandidateOrdering.RRF`): `fusion_score >= 0.03` (`minimum_rrf_score`) -> `SUFFICIENT`, else `INSUFFICIENT`.
   - *Clarification: These are deterministic rule-based routing thresholds, **not calibrated probabilities of answer correctness**.*
 - **Retained Production Web Fallback & Cache Gate:**
-  - The current Web Demo **retains its active production Web fallback branch** (`web_evidence`: `SearxngSearchProvider -> SafeHttpFetcher -> WebPreparationService -> build_answer_input -> answer | safe_failure`). Live external search acceptance is `DEFERRED` (`ADR-003`), not replaced by an unconditional refusal in production code. If both `local_evidence` and `web_evidence` are empty, `after_answer_input` routes to `safe_failure` (`degraded=True`).
+  - The current Knowledge Workbench **retains its active production Web fallback branch** (`web_evidence`: `SearxngSearchProvider -> SafeHttpFetcher -> WebPreparationService -> build_answer_input -> answer | safe_failure`). Live external search acceptance is `DEFERRED` (`ADR-003`), not replaced by an unconditional refusal in production code. If both `local_evidence` and `web_evidence` are empty, `after_answer_input` routes to `safe_failure` (`degraded=True`).
   - `SessionQueryCache` commits only when `web_invoked == False`, execution is non-degraded, and `QUERY_WRITE_FENCE_KEY` matches; Web-invoked or degraded paths bypass cache persistence.
 
 ### 2.4 Single-Runtime Ownership & Loopback Server (`04_runtime_and_application_architecture`)
@@ -64,10 +62,10 @@
 - **Resource Governance & Safe Draining:** `RuntimeOwnershipLock` and `ResourceGuard` (`gpu_concurrency` semaphore) **reduce GPU and connection resource competition** via single-runtime coordination; `MaintenanceLease` (`sync`/`recover`) drains `active_queries` to `0` before mutating revisions, and `atlasrag stop` verifies process exit and `CLEAN_SHUTDOWN`.
 - **Pure ASGI Security Middleware:** Avoids Starlette `BaseHTTPMiddleware` streaming side effects while enforcing loopback `Host`, `Origin`/`Referer`, and `X-AtlasRAG-Client` checks alongside tested zero-`innerHTML` DOM rendering and single-reader `_watch_http_disconnect` settlement.
 
-### 2.5 Future External MCP Security Boundary (`05_future_mcp_integration_boundary`)
+### 2.5 Enterprise MCP Knowledge Service
 
-![Future MCP Integration Boundary](../assets/architecture/05_future_mcp_integration_boundary.png)
+![Enterprise MCP Service](../assets/portfolio/mcp.svg)
 
-> Sources: [`05_future_mcp_integration_boundary.svg`](../assets/architecture/05_future_mcp_integration_boundary.svg) · [`05_future_mcp_integration_boundary.mmd`](../assets/architecture/05_future_mcp_integration_boundary.mmd)
+The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
 
-- **Mandatory `ADR-003` Boundary:** Separated visually under a dashed `Future Work` boundary from full `RagCore` generation and Web fallback, the external Stage 13 MCP adapter executes **`Trusted Caller Authorization -> Effective Scope & Pre-Filter -> Authorized Local Retrieval/Cache -> Canonical PG Revalidation -> Structured Evidence Publication`** with zero outbound Web search and zero unauthorized model calls. See [`AtlasRAG_MCP开发技术交接文档.md`](../handover/AtlasRAG_MCP开发技术交接文档.md).
+[Integration guide](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/README.en.md)

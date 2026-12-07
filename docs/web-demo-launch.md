@@ -14,7 +14,7 @@ See the [workbench guide and gallery](workbench.en.md) for the interface and scr
 - **Measured Footprint & Limitations:**
   - **VRAM:** `~4.6–4.9 GiB` observed GPU memory used (`4,894 MiB` pre-query after model load, `4,923 MiB` post-query; `~2.2 GiB` PyTorch CUDA allocated) on an `8 GiB` NVIDIA GeForce RTX 3070 Laptop GPU when both Qwen and BGE are loaded.
   - **Host RAM:** `~5.2 GiB` RAM + `~1.6 GiB` swap observed on an `8 GiB` WSL2 VM alongside the Docker infrastructure stack. **`16 GiB+` system/WSL2 RAM is recommended** for comfortable day-to-day serving.
-  - **Loopback & Single-User Demo Scope:** `atlasrag serve` binds strictly to loopback (`127.0.0.1`, `localhost`, or `::1`), keeps sessions in page-local browser memory (no login, no persistent chat history, no enterprise Domain ACL), and leaves maintenance operations (`sync`, `recover`, `stop`) CLI-only.
+  - **Loopback & Single-User Workbench:** `atlasrag serve` binds strictly to loopback (`127.0.0.1`, `localhost`, or `::1`), keeps sessions in page-local browser memory (no login, no persistent chat history, no enterprise Domain ACL), and leaves maintenance operations (`sync`, `recover`, `stop`) CLI-only.
   - **Hosted LLM Charges:** Core retrieval and reranking run offline on local CUDA, but ordinary query construction and answer generation invoke the hosted `DeepSeek` API (`models.deepseek_api_key`) and **may incur provider charges** unless cached in Redis.
   - **External Web Search Status:** Production SearXNG and Web fallback code (`SearxngSearchProvider`, `SafeHttpFetcher`, `WebEvidenceRunner`) remains active and intact in `src/atlasrag/`, while live external Web fallback acceptance (`Sub-6` / `S12-11`) is explicitly deferred (`DEFERRED_EXTERNAL_SEARCH_ENVIRONMENT_LIMITATION`).
 
@@ -276,7 +276,7 @@ Supported `ask` filter flags: `--file-name`, `--source-type` (`PDF`, `DOCX`, `XL
 
 ---
 
-## 8. Browser Access & Web Demo Usage
+## 8. Browser Access & Knowledge Workbench
 
 1. Open **`http://127.0.0.1:8000/`** in your local browser.
 2. Confirm the top status bar displays **`Ready`**, **`knowledge_verified: true`**, **`query_cache: ACTIVE`**, and `HEALTHY` dependency badges (`postgres`, `milvus`, `redis`, `embedding`, `reranker`).

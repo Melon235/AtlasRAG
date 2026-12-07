@@ -139,13 +139,12 @@
 
 - **核心回答点（[`ADR-003`](../architecture/ADR-003-stage-12-local-first-delivery-and-mcp-boundary.md)）：**
   1. **实事求是的技术收敛：** 测试环境中外部网络与代理对公网/SearXNG 存在环境性阻断；我们保留并单测覆盖了 `SearxngSearchProvider`、`SafeHttpFetcher`、`WebEvidenceRunner` 等现有组件，同时透明申报 `Sub-6` (`DEFERRED_EXTERNAL_SEARCH_ENVIRONMENT_LIMITATION`)，不拿脆弱的偶发通断伪造全通，亦诚实标明原 8 场景 `NOT PASSED`、批准 `local-first-7`。
-  2. **企业数据安全合规必然：** 在将 Stage 13 企业数据平台 MCP 委外开发时，任何企业内网内部知识库若在本地 `INSUFFICIENT` 时自动把用户内网提问透传到公网 SearXNG，都将构成严重数据泄露（Shadow Exfiltration）。因此 `ADR-003` 明文封死：**外部 MCP 禁止暴露外网搜索工具、禁止本地不足隐式联网回退、禁止查询与证据外传**。
+  2. **企业数据安全合规必然：** 在企业 MCP 提供结构化证据时，任何企业内网内部知识库若在本地 `INSUFFICIENT` 时自动把用户内网提问透传到公网 SearXNG，都将构成严重数据泄露（Shadow Exfiltration）。因此 `ADR-003` 明文封死：**外部 MCP 禁止暴露外网搜索工具、禁止本地不足隐式联网回退、禁止查询与证据外传**。
 
 ---
 
-## 专题 17：如果外部团队接手做 Stage 13 Enterprise MCP，最核心的架构改动是什么？
+## 专题 17：命中缓存后，如何保证调用方仍有权读取证据？
 
-- **核心回答点：**
-  1. **工具收敛：** 只暴露受控本地工具 `search_domain_docs`，入参受服务端 Zero-Trust Token 解析后的 `allowed_domains` 与 `classification` 约束，禁止相信调用方透传的未鉴权范围。
-  2. **硬前置过滤（Hard Pre-Filter）与 Schema 迁移：** 当前 Milvus `atlas_chunks` 设了 `enable_dynamic_field=false`，且 `RetrievalFilterCompiler` 只有 `file_name` / `source_type` / `sheet_name`。外部团队必须新增 PG 字段与 Alembic 迁移，并按新 `milvus_schema_version` 重建索引，在 Dense/BM25 搜索执行**之前**强制下推 ACL 标量过滤（绝不能先检索再后过滤）。
-  3. **Domain Epoch 权限感知缓存与会话隔离：** `mcp_*` 会话命名空间完全独立于 `web_*`；Evidence Cache 键必须包含主体权限范围哈希与动态 `domain_epoch`，一旦某部门文档权限回收，立即拨动 epoch 作废旧缓存，并配合 PostgreSQL 规范二次核验防止越权缓存串读。
+相同查询可能来自不同主体。服务把有效域、密级、主体与角色、域纪元及检索版本纳入缓存键。命中后再次读取规范修订与授权状态，在交付前核对令牌、纪元及写栅栏。共享模式的 PostgreSQL 锁持有至 ASGI 交付；独立目录模式重新检查发布清单与文件身份。
+
+[企业级 MCP 服务与核验范围](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/verification.md)

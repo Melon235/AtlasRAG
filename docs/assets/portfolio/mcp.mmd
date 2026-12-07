@@ -1,0 +1,15 @@
+flowchart TD
+  caller["Trusted caller"] --> jwt["Verify JWT"] --> scope["Effective domains, classification and ACL principals"] --> epoch["Read PG epochs and token watermarks"]
+  epoch --> cache["Scoped cache key and fence"]
+  cache -->|miss| pg["PG authorized current revisions"]
+  epoch -->|bypass| pg
+  pg --> pre["ACL prefilter in dense and BM25 searches"] --> fuse["Fuse and revalidate candidates"] --> rank["BGE rerank and select"] --> expand["Revalidate refs and expand canonical PG evidence"]
+  expand -->|cache enabled| write["Publication check, locked revalidation and Redis fence CAS"]
+  write --> leader["Leader retains lock and confirms fence"]
+  cache -->|hit| hit["Revalidate canonical items and epochs"]
+  hit -->|stale item| pg
+  hit -->|valid| final["Final locked authorization and fence check"]
+  expand -->|bypass| final
+  write -->|single-flight waiter| final
+  final --> expiry["Check caller expiry"] --> send["Structured evidence · bounded ASGI handoff"]
+  leader --> expiry

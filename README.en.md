@@ -1,6 +1,6 @@
 # AtlasRAG
 
-**An Evidence-driven Knowledge Retrieval and Question Answering System for Complex Documents**
+**An Evidence-driven Knowledge Retrieval, Question Answering and MCP Service System for Complex Documents**
 
 [简体中文](README.md) | English
 
@@ -18,6 +18,8 @@
 
 AtlasRAG builds a searchable knowledge base from structured documents and returns reviewed answers to independent questions. Citations identify the source file and any available canonical anchor. The Web workbench and CLI let readers scope retrieval and inspect results. Local-First covers storage, indexing, retrieval, reranking, caching, and runtime governance. Ordinary cache misses can use configured hosted DeepSeek for query construction and answer generation.
 
+The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
+
 ## Engineering challenges and goals
 
 | Challenge | Design goal |
@@ -32,7 +34,7 @@ AtlasRAG builds a searchable knowledge base from structured documents and return
 
 The Workbench, CLI and API share one runtime. Knowledge construction publishes verified revisions, and retrieval uses the current publication. Eligible exact session-cache hits return a previously reviewed answer directly. [Architecture and four focused diagrams](docs/assets/portfolio/README.md)
 
-## Five technical contributions
+## Six technical contributions
 
 ### 1. Complex document knowledge construction
 
@@ -73,6 +75,14 @@ The Workbench, CLI and API share one runtime. Knowledge construction publishes v
 **Design and implementation.** One RAG Engine, One Runtime Owner. `ApplicationComposition` assembles shared local CUDA models. `ApplicationCoordinator`, `RuntimeGate`, and `ResourceGuard` coordinate admission, maintenance, and cancellation settlement. FastAPI, CLI, and SSE expose the supported application flows.
 
 **Evidence and trade-offs.** The workbench displays live events, citations, and cache state. Browser verification covers cancellation, recovery, and isolation. [Runtime](docs/assets/portfolio/README.md#unified-runtime) · [Gallery](docs/workbench.en.md)
+
+### 6. Enterprise MCP Knowledge Service
+
+**Problem.** A caller may be able to search a domain while having access to only some documents in it. Reusing an earlier result after access changes can disclose revoked evidence.
+
+**Design and implementation.** The HTTP tool `search_domain_docs` derives effective domains, classification ceiling and document ACL principals from verified JWT claims. Both dense and BM25 searches apply the authorized revision filter. PostgreSQL revalidates canonical provenance before expansion and publication. The shared runtime reuses local Qwen3 and BGE under coordinator admission.
+
+**Evidence and trade-offs.** Permission-aware Redis keys include domain epochs. Cache hits still incur authorization checks through delivery. The separate Local Directory Mode uses a manifest, lexical retrieval and process-local state. [Integration guide](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/README.en.md)
 
 ## Selected engineering results
 

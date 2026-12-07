@@ -1,6 +1,6 @@
 # AtlasRAG
 
-**面向复杂文档的证据驱动型知识检索与问答系统**
+**面向复杂文档的证据驱动型知识检索、问答与 MCP 服务系统**
 
 简体中文 | [English](README.en.md)
 
@@ -18,6 +18,8 @@
 
 AtlasRAG 把文档正文和结构化表格构建为可检索的知识库，为独立问题提供已审阅的回答，并给出引用所对应的原始文件与可用锚点。在 Web 工作台或 CLI 中，可选择检索范围并检查执行结果。Local-First 覆盖本地存储、索引、检索、重排、缓存和运行治理。常规未命中查询可使用配置的托管 DeepSeek 完成查询构造与回答生成。
 
+稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
+
 ## 工程挑战与设计目标
 
 | 问题 | 设计目标 |
@@ -32,7 +34,7 @@ AtlasRAG 把文档正文和结构化表格构建为可检索的知识库，为�
 
 工作台、CLI 与 API 共享同一运行时。知识构建发布可验证的修订，查询侧按当前修订检索。符合条件的精确会话缓存命中直接返回已审阅回答。[架构详解与四张专题图](docs/assets/portfolio/README.md)
 
-## 五项技术贡献
+## 六项技术贡献
 
 ### 1. 复杂文档知识构建
 
@@ -73,6 +75,14 @@ AtlasRAG 把文档正文和结构化表格构建为可检索的知识库，为�
 **设计与实现。** One RAG Engine, One Runtime Owner。`ApplicationComposition` 组装共享的本地 CUDA 模型，`ApplicationCoordinator` 结合 `RuntimeGate` 与 `ResourceGuard` 管理准入、维护和取消后的资源结算。FastAPI、CLI 与 SSE 提供统一入口。
 
 **证据与取舍。** 工作台展示真实进度、引用和缓存状态。浏览器验证覆盖查询取消、后续恢复与跨会话隔离。[运行时](docs/assets/portfolio/README.md#统一运行时) · [工作台图集](docs/workbench.md)
+
+### 6. 企业级 MCP 知识服务
+
+**问题。** 调用方可进入某个业务域，却只获准读取其中部分文档。撤权后复用旧结果，可能泄露曾经可见的证据。
+
+**设计与实现。** HTTP 工具 `search_domain_docs` 从已验证 JWT 得出有效域、密级上限和文档 ACL 主体。Dense 与 BM25 两路检索均前置过滤授权修订。PostgreSQL 在证据展开与发布前复验规范来源。共享运行时通过协调器准入，复用本地 Qwen3 与 BGE。
+
+**证据与取舍。** Redis 证据缓存按权限隔离，键包含域纪元。命中仍须复验授权直至交付。独立目录模式使用发布清单、词法检索与进程内状态。[集成指南](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/README.zh-CN.md)
 
 ## 选取的工程结果
 
