@@ -63,7 +63,7 @@ Evaluated across `20` frozen queries (`16 TEXT`, `4 TEXT_TABLE`) captured cleanl
 
 Under `representation-v1`, standalone Markdown `TABLE` chunks lacked heading context, causing `BAAI/bge-reranker-v2-m3` to score `Sub-1` (`01_helios_overview.md`) at **`0.218503`** (`AMBIGUOUS`). Rather than lowering production thresholds (`sufficient_rerank_score=0.5`, `ambiguous_rerank_score=0.2`), we conducted a controlled ablation on real CUDA **`BAAI/bge-reranker-v2-m3`** (`cuda:0`, `float16`, `3` repeats per query, observed `max_repeat_spread=0.0`):
 
-![CUDA BGE A/B Representation Experiment](../assets/experiments/bge_ab_representation_comparison.png)
+![Target table reranking score](../assets/portfolio/table-context.svg)
 
 | Query / Control Case | `A_raw` (`v1`) | `B1_breadcrumb` (`v2` Adopted) | `B2_headings_newline` | `B3_leaf_heading` |
 |---|---|---|---|---|
@@ -80,7 +80,7 @@ Under `representation-v1`, standalone Markdown `TABLE` chunks lacked heading con
 
 ## E4 & E5 — Redis Session Cache Isolation, Live Run 3, & Zero-Paid Qualification
 
-![Redis Session Cache and Pipeline Latency](../assets/experiments/redis_cache_and_latency_breakdown.png)
+![Paired session-cache latency](../assets/portfolio/session-cache.svg)
 
 | Scenario | Session | Cache | Live Run 3 SSE (ms) | Zero-Paid CUDA (ms) | DeepSeek Calls (Run 3) | Status Classification |
 |---|---|---|---:|---:|---:|---|
@@ -99,7 +99,7 @@ Under `representation-v1`, standalone Markdown `TABLE` chunks lacked heading con
 
 ## E6 — Cost Ledger & Hardware Footprint (Live Run 3)
 
-![Hardware Footprint and DeepEval Summary](../assets/experiments/resource_footprint_and_deepeval_summary.png)
+![Completed answer-quality metrics](../assets/portfolio/answer-quality.svg)
 
 - **DeepSeek Token & Cost Accounting (`8/8` Settled, `0` Unresolved):**
   - `Sub-1`: `155` (`$0.000060900`) + `489` (`$0.000202500`)

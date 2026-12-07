@@ -1,88 +1,52 @@
-# AtlasRAG
-
-**An Evidence-driven Knowledge Retrieval and Question Answering System for Complex Documents**
+# AtlasRAG Knowledge Workbench
 
 [简体中文](README.md) | English
 
-[![v1.0.0](https://img.shields.io/badge/version-v1.0.0-225a9e)](https://github.com/Melon235/AtlasRAG/releases/tag/v1.0.0)
-[![Python 3.11](https://img.shields.io/badge/Python-3.11-346796)](pyproject.toml)
-[![MIT License](https://img.shields.io/badge/license-MIT-267567)](LICENSE)
+AtlasRAG turns local PDFs, Office files, Markdown and text into a searchable knowledge base. Ask a question in the Workbench, then follow its citations to the supporting text or table.
 
-**From complex documents to grounded, traceable answers.**
+## What you can do
 
-![AtlasRAG Knowledge Workbench showing the reviewed answer, document citations, and retrieval trace](docs/assets/workbench/08-workbench-en.png)
-
-*Actual workbench and SSE API, captured with a synthetic corpus and deterministic providers at zero paid inference cost.* [Gallery and capture provenance](docs/workbench.en.md)
-
-## Overview
-
-AtlasRAG builds a searchable knowledge base from structured documents and returns reviewed answers to independent questions. Citations identify the source file and any available canonical anchor. The Web workbench and CLI let readers scope retrieval and inspect results. Local-First covers storage, indexing, retrieval, reranking, caching, and runtime governance. Ordinary cache misses can use configured hosted DeepSeek for query construction and answer generation.
-
-The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
-
-## Engineering challenges and goals
-
-| Challenge | Design goal |
+| Entry point | Output |
 | --- | --- |
-| Formats carry different structure, and isolated table rows lose context | Preserve canonical evidence and anchors while deriving search representations |
-| High-ranking candidates can still fail to support an answer | Assess evidence before routing and review the resulting answer |
-| Updates, reuse, and concurrent maintenance can surface stale answers | Keep published revisions authoritative and guard index consistency and session reuse |
+| v1.0.0 Workbench and CLI | Ask scoped questions and inspect reviewed answers, citations and retrieval events. |
+| Knowledge maintenance | Parse documents, publish verified revisions and rebuild the derived index. |
+| [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) | Retrieve authorized, structured local evidence through the separately maintained HTTP tool. |
 
-## Architecture
+## System architecture
 
-![AtlasRAG application, unified runtime, knowledge construction, and question answering](docs/assets/portfolio/architecture.svg)
+![System architecture](docs/assets/portfolio/architecture.svg)
 
-The Workbench, CLI and API share one runtime. Knowledge construction publishes verified revisions, and retrieval uses the current publication. Eligible exact session-cache hits return a previously reviewed answer directly. [Architecture and five focused diagrams](docs/assets/portfolio/README.md)
+Embedding and reranking run locally. On an ordinary Workbench cache miss, configured hosted DeepSeek can construct the query and generate the answer. The MCP extension retrieves local evidence. [Architecture guide](docs/assets/portfolio/README.en.md)
 
-## Six technical contributions
+## Six engineering contributions
 
-### 1. Complex document knowledge construction
+### 1. Build evidence from document structure
 
-**Problem.** Uniform splitting can erase structure and provenance across PDFs, Office files, and plain text.
+Parsed elements become parent and child text blocks or table slices. PostgreSQL retains canonical content and available anchors. Milvus indexes child blocks and tables by revision. [Source](src/atlasrag/services/ingestion)
 
-**Design and implementation.** MinerU handles PDF with a Docling fallback, Docling handles DOCX/XLSX, and native parsers handle Markdown and TXT. Canonical elements form parent–child text chunks and anchored `TableSlice` evidence. PostgreSQL is authoritative and Milvus is derived.
+### 2. Give table rows their section context
 
-**Evidence and trade-offs.** The verified corpus exercises text and table chunks and demonstrates their distinct citation contracts. [Ingestion and indexing](docs/assets/portfolio/README.md#knowledge-construction)
+Column names can recur across sections. The indexer prefixes table search text with its section path for dense retrieval, BM25 and BGE reranking. Citations still point to the original table. [Source](src/atlasrag/services/indexing/representation.py)
 
-### 2. Hybrid retrieval and table context
+### 3. Route questions by evidence sufficiency
 
-**Problem.** Standalone table headers and values can lose the topic the query refers to.
+After fusion, reranking and canonical evidence lookup, the router can retry local retrieval once with the constructed query. Web retrieval is a separate route. Generated answers pass through review and citation resolution. [Source](src/atlasrag/services/rag_core/routing.py)
 
-**Design and implementation.** Qwen3 embeddings drive Milvus dense HNSW retrieval. RRF combines that path with BM25, then a BGE cross-encoder reranks the candidates. TABLE `representation-v2` adds section breadcrumbs to retrieval text.
+![Route questions by evidence sufficiency](docs/assets/portfolio/query-flow.svg)
 
-**Evidence and trade-offs.** A controlled CUDA BGE A/B lifted the tested table query’s relevance score from **0.218503** to **0.959762**, with the decision thresholds held fixed. [Conditions and controls](docs/experiments/EXPERIMENT_REPORT.en.md)
+### 4. Tie cache reuse to the published knowledge state
 
-### 3. Evidence-driven RAG orchestration
+Publication checks the indexed chunk set. Parent context is revision-scoped. Answer-cache keys isolate the session, runtime and exact request. A write fence protects the cache from results computed across a rebuild. [Source](src/atlasrag/services/cache)
 
-**Problem.** Ranked fragments can be incomplete or ambiguous.
+### 5. Coordinate queries and maintenance in one runtime
 
-**Design and implementation.** Query construction precedes local hybrid retrieval. Canonical parent and table evidence are expanded and assessed for sufficiency, with bounded corrective retrieval. The system assembles evidence, generates and reviews the answer, then resolves citations.
+The Workbench and CLI reuse local Qwen3 and BGE models. The coordinator admits queries and drains active work for maintenance. The Workbench exposes progress, citations and cache status over SSE. [Source](src/atlasrag/runtime/composition.py)
 
-**Evidence and trade-offs.** The detailed flow records routing constraints, the optional Web evidence branch, and the safe-failure path. [Query execution](docs/assets/portfolio/README.md#query-execution)
+### 6. Deliver MCP evidence within the caller’s permissions
 
-### 4. Knowledge consistency and session cache
+On the extension branch, the HTTP tool `search_domain_docs` resolves caller permissions from a verified JWT. Shared runtime mode filters both retrieval paths by authorized revision and rechecks cached evidence before delivery. Directory mode uses a manifest, lexical retrieval and an in-process cache. [Source](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/src/atlasrag/mcp/service.py)
 
-**Problem.** Rebuilding indexes and serving repeated requests both have to respect the published revision.
-
-**Design and implementation.** Revision management, pipeline fingerprints, and exact-set verification govern safe rebuilds. Redis holds parent context and an exact session query cache. Invalidation, write fences, and session isolation bound reuse.
-
-**Evidence and trade-offs.** Two paired SSE observations went from **2712.66 to 5.07 ms** (about **535×**) and **1388.81 to 6.75 ms** (about **206×**). Both hits made zero LLM calls. [Cache measurements](docs/assets/portfolio/session-cache.svg)
-
-### 5. Reliable runtime and Knowledge Workbench
-
-**Problem.** Independent query and maintenance processes can compete for model memory and index access.
-
-**Design and implementation.** One RAG Engine, One Runtime Owner. `ApplicationComposition` assembles shared local CUDA models. `ApplicationCoordinator`, `RuntimeGate`, and `ResourceGuard` coordinate admission, maintenance, and cancellation settlement. FastAPI, CLI, and SSE expose the supported application flows.
-
-**Evidence and trade-offs.** The workbench displays live events, citations, and cache state. Browser verification covers cancellation, recovery, and isolation. [Runtime](docs/assets/portfolio/README.md#unified-runtime) · [Gallery](docs/workbench.en.md)
-
-### 6. Enterprise MCP Knowledge Service
-
-**Problem.** A caller may be able to search a domain while having access to only some documents in it. Reusing an earlier result after access changes can disclose revoked evidence.
-
-**Design and implementation.** The HTTP tool `search_domain_docs` derives effective domains, classification ceiling and document ACL principals from verified JWT claims. Both dense and BM25 searches apply the authorized revision filter. PostgreSQL revalidates canonical provenance before expansion and publication. The shared runtime reuses local Qwen3 and BGE under coordinator admission.
-
-**Evidence and trade-offs.** Permission-aware Redis keys include domain epochs. Cache hits still incur authorization checks through delivery. The separate Local Directory Mode uses a manifest, lexical retrieval and process-local state. [Stage 13 implementation report (Chinese)](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/stages/stage-13-report.md) · [Retrieval source](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/src/atlasrag/mcp/service.py)
+![Deliver MCP evidence within the caller’s permissions](docs/assets/portfolio/mcp.svg)
 
 ## Selected Workbench and RAG results
 
@@ -90,12 +54,20 @@ The Workbench, CLI and API share one runtime. Knowledge construction publishes v
 | --- | --- | --- |
 | Table context relevance | 0.218503 → 0.959762 | One target table query, controlled BGE A/B, three repetitions |
 | Exact session cache | 535× / 206× | One paired SSE MISS/HIT observation per session |
-| DeepEval Faithfulness | 0.9917 | n=20 |
-| DeepEval Answer Relevancy | 0.9273 | n=20 |
+| DeepEval Faithfulness | 0.9917 | 20 of 20 cases |
+| DeepEval Answer Relevancy | 0.9273 | 20 of 20 cases |
 
 ![Controlled table context A/B relevance scores](docs/assets/portfolio/table-context.svg)
 
 [Cache latency chart](docs/assets/portfolio/session-cache.svg) · [Answer quality chart](docs/assets/portfolio/answer-quality.svg) · [Methods, coverage, and limitations](docs/experiments/EXPERIMENT_REPORT.en.md)
+
+The DeepEval run completed 43 of 100 planned metric–case evaluations. The two means above each cover all 20 questions for that metric.
+
+## Inside the Workbench
+
+![AtlasRAG Knowledge Workbench showing the reviewed answer, document citations, and retrieval trace](docs/assets/workbench/08-workbench-en.png)
+
+*Actual workbench and SSE API, captured with a synthetic corpus and deterministic providers at zero paid inference cost.* [Gallery and capture provenance](docs/workbench.en.md)
 
 ## Quickstart
 
