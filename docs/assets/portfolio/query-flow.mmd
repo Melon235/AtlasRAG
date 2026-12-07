@@ -1,0 +1,15 @@
+flowchart TD
+  C[Exact session cache / read fence] -->|HIT · reviewed answer| F[SSE final]
+  C -->|MISS or BYPASSED| Q[Construct query once / DeepSeek]
+  Q --> L[Local retrieval / Dense HNSW + BM25 + RRF]
+  L --> E[BGE rerank and canonical parent / table expansion]
+  E --> S[Deterministic sufficiency] --> R[Route]
+  R -->|RETRY_LOCAL| T[Prepare retry / reuse constructed query / at most once]
+  T --> L
+  R -->|ANSWER| A[Build answer input]
+  R -->|WEB| W[Optional Web / search, safe fetch, sanitize] --> A
+  A -->|Evidence| G[Generate, review and resolve citations]
+  A -->|No evidence| X[Safe failure]
+  G --> O[Finalize and check cache write eligibility]
+  X --> O
+  O --> F

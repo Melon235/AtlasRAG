@@ -1,0 +1,7 @@
+flowchart LR
+  parse[Document parsing] --> elements[Canonical elements] --> chunks[Text parent / child and TableSlice]
+  chunks --> representation[Text child and table retrieval representation / Qwen3 and BM25]
+  chunks --> pg[PostgreSQL staging / canonical revision]
+  representation --> milvus[Milvus staging / HNSW and BM25]
+  pg --> publish[Verify IDs and publish revision]
+  milvus --> publish

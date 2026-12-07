@@ -438,15 +438,17 @@ async def test_s12_e2e_web_demo_serving_static_assets_sse_and_redis_cache_isolat
                             # Page A / Session A: Q -> MISS, exact Q -> HIT
                             page_a.goto(base_url, wait_until="networkidle")
                             page_a.wait_for_function(
-                                "() => document.querySelector('#runtime-badge')?.textContent?.trim() === 'Ready' && document.querySelector('#session-id-display')?.textContent?.startsWith('web_')"
+                                "() => document.querySelector('#runtime-badge')?.dataset.state === 'ready' && document.querySelector('#session-id-display')?.textContent?.startsWith('web_')"
                             )
+                            page_a.click("#trace-panel summary")
+                            page_a.click("#runtime-panel summary")
                             session_a = page_a.locator(
                                 "#session-id-display"
                             ).inner_text()
                             page_a.fill("#query-input", query_q)
                             page_a.click("#submit-btn")
                             page_a.wait_for_function(
-                                "() => document.querySelector('#query-state-badge')?.textContent?.trim() === 'Completed'"
+                                "() => document.querySelector('#query-state-badge')?.dataset.state === 'Completed'"
                             )
                             assert (
                                 page_a.locator("#session-id-display").inner_text()
@@ -469,7 +471,7 @@ async def test_s12_e2e_web_demo_serving_static_assets_sse_and_redis_cache_isolat
                             page_a.click("#submit-btn")
                             page_a.wait_for_function(
                                 """(prevTrace) => {
-                                    const badge = document.querySelector('#query-state-badge')?.textContent?.trim();
+                                    const badge = document.querySelector('#query-state-badge')?.dataset.state;
                                     const trace = document.querySelector('#trace-id-display')?.textContent?.trim();
                                     return badge === 'Completed' && trace && trace !== prevTrace;
                                 }""",
@@ -495,20 +497,17 @@ async def test_s12_e2e_web_demo_serving_static_assets_sse_and_redis_cache_isolat
                                 int((diag_dir / "gen_calls").read_text())
                                 == gen_after_a_miss
                             )
-                            progress_a_hit = page_a.locator(
-                                "#progress-list li"
-                            ).all_text_contents()
-                            assert not any(
-                                st in item
-                                for item in progress_a_hit
-                                for st in ("DENSE", "BM25", "RERANKER", "ANSWER")
-                            )
+                            assert page_a.locator("#progress-list li").evaluate_all(
+                                "(rows) => rows.map((row) => row.dataset.stage)"
+                            ) == ["ACCEPTED", "CACHE_RETURN"]
 
                             # Page B / Session B (second real browser tab): exact Q -> MISS, exact Q -> HIT
                             page_b.goto(base_url, wait_until="networkidle")
                             page_b.wait_for_function(
-                                "() => document.querySelector('#runtime-badge')?.textContent?.trim() === 'Ready' && document.querySelector('#session-id-display')?.textContent?.startsWith('web_')"
+                                "() => document.querySelector('#runtime-badge')?.dataset.state === 'ready' && document.querySelector('#session-id-display')?.textContent?.startsWith('web_')"
                             )
+                            page_b.click("#trace-panel summary")
+                            page_b.click("#runtime-panel summary")
                             session_b = page_b.locator(
                                 "#session-id-display"
                             ).inner_text()
@@ -521,7 +520,7 @@ async def test_s12_e2e_web_demo_serving_static_assets_sse_and_redis_cache_isolat
                             page_b.fill("#query-input", query_q)
                             page_b.click("#submit-btn")
                             page_b.wait_for_function(
-                                "() => document.querySelector('#query-state-badge')?.textContent?.trim() === 'Completed'"
+                                "() => document.querySelector('#query-state-badge')?.dataset.state === 'Completed'"
                             )
                             assert (
                                 page_b.locator("#session-id-display").inner_text()
@@ -545,7 +544,7 @@ async def test_s12_e2e_web_demo_serving_static_assets_sse_and_redis_cache_isolat
                             page_b.click("#submit-btn")
                             page_b.wait_for_function(
                                 """(prevTrace) => {
-                                    const badge = document.querySelector('#query-state-badge')?.textContent?.trim();
+                                    const badge = document.querySelector('#query-state-badge')?.dataset.state;
                                     const trace = document.querySelector('#trace-id-display')?.textContent?.trim();
                                     return badge === 'Completed' && trace && trace !== prevTrace;
                                 }""",
@@ -571,14 +570,9 @@ async def test_s12_e2e_web_demo_serving_static_assets_sse_and_redis_cache_isolat
                                 int((diag_dir / "gen_calls").read_text())
                                 == gen_after_b_miss
                             )
-                            progress_b_hit = page_b.locator(
-                                "#progress-list li"
-                            ).all_text_contents()
-                            assert not any(
-                                st in item
-                                for item in progress_b_hit
-                                for st in ("DENSE", "BM25", "RERANKER", "ANSWER")
-                            )
+                            assert page_b.locator("#progress-list li").evaluate_all(
+                                "(rows) => rows.map((row) => row.dataset.stage)"
+                            ) == ["ACCEPTED", "CACHE_RETURN"]
 
                             assert console_errors == []
                             assert page_errors == []

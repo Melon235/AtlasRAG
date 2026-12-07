@@ -1710,7 +1710,7 @@ def assert_no_unexpected_web_invocation(
     rendered_web_citations = [
         item
         for item in (scenario_record.get("web_citations") or ())
-        if item != "No Web citations in this response."
+        if item not in {"No Web citations in this response.", "暂无网页引用。"}
     ]
     assert not rendered_web_citations, scenario_record
     assert not scenario_record.get("canonical_web_citations"), scenario_record
@@ -1826,12 +1826,12 @@ def execute_registered_submissions_in_chromium(
             if prev_trace_id is not None:
                 page.wait_for_function(
                     f"() => document.getElementById('trace-id-display').textContent !== {prev_trace_id!r} "
-                    "&& document.getElementById('query-state-badge').textContent === 'Completed'",
+                    "&& document.getElementById('query-state-badge').dataset.state === 'Completed'",
                     timeout=90_000,
                 )
             else:
                 page.wait_for_function(
-                    "() => document.getElementById('query-state-badge').textContent === 'Completed'",
+                    "() => document.getElementById('query-state-badge').dataset.state === 'Completed'",
                     timeout=90_000,
                 )
             # Allow SSE clone reader microtask to record terminal event
@@ -1856,11 +1856,13 @@ def execute_registered_submissions_in_chromium(
         cache_status = (
             page.locator("#cache-status-display").text_content() or ""
         ).strip()
-        query_state = (page.locator("#query-state-badge").text_content() or "").strip()
+        query_state = (
+            page.locator("#query-state-badge").get_attribute("data-state") or ""
+        ).strip()
         answer_text = (page.locator("#answer-body").text_content() or "").strip()
-        progress_items = [
-            t.strip() for t in page.locator("#progress-list li").all_text_contents()
-        ]
+        progress_items = page.locator("#progress-list li").evaluate_all(
+            "(rows) => rows.map((row) => row.dataset.stage)"
+        )
         local_items = [
             t.strip()
             for t in page.locator("#local-citations-list li").all_text_contents()
@@ -1942,7 +1944,7 @@ def execute_registered_submissions_in_chromium(
             page_a.goto(base_url, wait_until="networkidle")
             page_a.wait_for_function(
                 "() => document.getElementById('session-id-display').textContent.startsWith('web_') "
-                "&& document.getElementById('runtime-badge').textContent === 'Ready'"
+                "&& document.getElementById('runtime-badge').dataset.state === 'ready'"
             )
             session_a = (
                 page_a.locator("#session-id-display").text_content() or ""
@@ -2031,8 +2033,9 @@ def execute_registered_submissions_in_chromium(
                 )
                 for item_text in r2["local_citations"]:
                     if "03_aurora_scheduler_notes.txt" in item_text:
-                        assert (
-                            "Page " not in item_text and "Heading:" not in item_text
+                        assert all(
+                            marker not in item_text
+                            for marker in ("Page ", "Heading:", " 页", "标题:")
                         ), item_text
                 assert r2["attempt_delta"] >= 1, r2
                 assert_no_unexpected_web_invocation(
@@ -2112,7 +2115,7 @@ def execute_registered_submissions_in_chromium(
             page_b.goto(base_url, wait_until="networkidle")
             page_b.wait_for_function(
                 "() => document.getElementById('session-id-display').textContent.startsWith('web_') "
-                "&& document.getElementById('runtime-badge').textContent === 'Ready'"
+                "&& document.getElementById('runtime-badge').dataset.state === 'ready'"
             )
             session_b = (
                 page_b.locator("#session-id-display").text_content() or ""
@@ -2231,7 +2234,7 @@ def execute_registered_submissions_in_chromium(
                 page_b.wait_for_function(
                     f"() => {{ const t = (document.getElementById('trace-id-display').textContent || '').trim(); "
                     f"return Boolean(t) && t !== '—' && t !== {trace_5!r} "
-                    "&& document.getElementById('query-state-badge').textContent === 'Query in progress'; }",
+                    "&& document.getElementById('query-state-badge').dataset.state === 'Query in progress'; }",
                     timeout=30_000,
                 )
                 barrier_resp = ipc.call("wait_barrier_arrived")
@@ -2241,7 +2244,7 @@ def execute_registered_submissions_in_chromium(
                 ).strip()
                 page_b.click("#cancel-btn")
                 page_b.wait_for_function(
-                    "() => document.getElementById('query-state-badge').textContent === 'Cancelled'",
+                    "() => document.getElementById('query-state-badge').dataset.state === 'Cancelled'",
                     timeout=10_000,
                 )
                 t7_elapsed = round(time.perf_counter() - t7_0, 3)
@@ -2282,7 +2285,8 @@ def execute_registered_submissions_in_chromium(
                 "session_id": session_b,
                 "trace_id": trace_7,
                 "runtime_state": (
-                    page_b.locator("#query-state-badge").text_content() or ""
+                    page_b.locator("#query-state-badge").get_attribute("data-state")
+                    or ""
                 ).strip(),
                 "banner_text": (
                     page_b.locator("#invocation-banner").text_content() or ""
@@ -2314,7 +2318,10 @@ def execute_registered_submissions_in_chromium(
             submissions_evidence.append(r7)
             try:
                 assert r7["runtime_state"] == "Cancelled", r7
-                assert "not confirmed settled" in r7["banner_text"], r7
+                assert (
+                    "not confirmed settled" in r7["banner_text"]
+                    or "服务端仍在确认资源是否已释放" in r7["banner_text"]
+                ), r7
                 assert (
                     sse_summary_7["accepted"] is not None
                     and sse_summary_7["accepted"]["trace_id"] == trace_7
@@ -2322,7 +2329,8 @@ def execute_registered_submissions_in_chromium(
                 assert sse_summary_7["final"] is None, sse_summary_7
                 assert r7["answer_text"] in {
                     "",
-                    "Submit a question to view the reviewed answer.",
+                    "You can submit another question.",
+                    "可以继续提交新问题。",
                 }, r7
                 assert (
                     "14 days" not in r7["answer_text"]
@@ -2375,8 +2383,9 @@ def execute_registered_submissions_in_chromium(
                 )
                 for item_text in r8["local_citations"]:
                     if "02_helios_cache_policy.md" in item_text:
-                        assert (
-                            "Page " not in item_text and "Heading:" not in item_text
+                        assert all(
+                            marker not in item_text
+                            for marker in ("Page ", "Heading:", " 页", "标题:")
                         ), item_text
                 assert r8["attempt_delta"] >= 1, r8
                 assert_no_unexpected_web_invocation(

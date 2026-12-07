@@ -1,8 +1,8 @@
-# AtlasRAG — Local Web Demo Launch & Operations Guide
+# AtlasRAG Knowledge Workbench · Local Launch and Operations
 
-This guide explains how a normal user installs, configures, starts, syncs, queries, and gracefully stops the **AtlasRAG Local-First Web Demo** using the supported `atlasrag` CLI and Docker Compose stack.
+This guide explains how a normal user installs, configures, starts, syncs, queries, and gracefully stops the **AtlasRAG Knowledge Workbench** using the supported `atlasrag` CLI and Docker Compose stack.
 
-> **Scope Note:** This is the reproducible **normal-user Web Demo launch guide**. It is distinct from the one-shot gated Stage 12 paid acceptance harness (`scripts/stage12_wpb1_run.sh` / `tests/integration/test_stage12_wpb1_acceptance.py`), which enforces `RealExecutionAuthorization` and budget-guard latches for isolated acceptance runs.
+See the [workbench guide and gallery](workbench.en.md) for the interface and screenshot provenance.
 
 ---
 
@@ -58,8 +58,7 @@ Start the local Docker Compose services (`postgres:17.8-alpine`, `redis:8.2.10-a
 
 ```bash
 make infra-up
-make infra-wait
-make migrate
+UV_NO_SYNC=1 make infra-wait migrate
 make infra-status
 ```
 
