@@ -35,7 +35,10 @@ from atlasrag.providers.embedding.qwen import (
     QwenEmbeddingProvider,
 )
 from atlasrag.providers.index.milvus import MilvusIndexProvider
-from atlasrag.providers.index.schema import COLLECTION_NAME
+from atlasrag.providers.index.schema import (
+    COLLECTION_NAME,
+    SUPPORTED_MILVUS_SCHEMA_VERSIONS,
+)
 from atlasrag.providers.parsing.mineru import MinerUParser
 from atlasrag.providers.reranker.base import RerankerModelIdentity
 from atlasrag.providers.reranker.bge import (
@@ -52,6 +55,7 @@ from atlasrag.runtime.cache_freshness import (
 from atlasrag.runtime.coordinator import (
     ApplicationCoordinator,
     CoordinatorDependencies,
+    LocalEvidenceAccess,
 )
 from atlasrag.runtime.gate import RuntimeGate
 from atlasrag.runtime.health import DependencyHealth, HealthRegistry
@@ -116,6 +120,8 @@ class BusinessBundle:
         Callable[[UserTurnRequest], Awaitable[RetrievalExecution]] | None
     ) = None
 
+    local_evidence: LocalEvidenceAccess | None = None
+
 
 BusinessBuilder = Callable[[SharedResources], Awaitable[BusinessBundle]]
 
@@ -142,7 +148,7 @@ def validate_runtime_composition_config(config: RuntimeConfig) -> None:
         or part_i.representation_version not in _SUPPORTED_REPRESENTATION_VERSIONS
         or part_i.embedding_dimension != QWEN_DIMENSION
         or part_i.bm25_analyzer != "standard"
-        or part_i.milvus_schema_version != "schema-v1"
+        or part_i.milvus_schema_version not in SUPPORTED_MILVUS_SCHEMA_VERSIONS
         or part_i.milvus_index_version != "index-v1"
     ):
         raise ConfigurationError
@@ -344,6 +350,7 @@ class ApplicationComposition:
                 collection_name=COLLECTION_NAME,
                 embedding_dimension=config.part_i.embedding_dimension,
                 analyzer=config.part_i.bm25_analyzer,
+                schema_version=config.part_i.milvus_schema_version,
                 timeout_seconds=30,
             )
             milvus = self._milvus
@@ -469,6 +476,7 @@ class ApplicationComposition:
                 shutdown_timeout_seconds=config.maintenance.shutdown_timeout_seconds,
                 ownership_acquired=True,
                 retrieval_with_facts=business.retrieval_with_facts,
+                local_evidence=business.local_evidence,
                 on_shutdown_settled=on_shutdown_settled,
             )
             coordinator = ApplicationCoordinator(deps)

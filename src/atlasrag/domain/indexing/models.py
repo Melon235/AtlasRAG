@@ -17,12 +17,18 @@ from pydantic import (
 
 from atlasrag._canonical import validate_unicode_scalar_text
 from atlasrag.domain.base import (
+    DEFAULT_RESTRICTED_DOMAIN,
     FrozenModel,
     StrictReal,
+    validate_domain_id,
     validate_ordered_collection_input,
     validate_string_enum_input,
 )
-from atlasrag.domain.enums import RetrievalChunkType, SourceType
+from atlasrag.domain.enums import (
+    DEFAULT_CLASSIFICATION_RANK,
+    RetrievalChunkType,
+    SourceType,
+)
 from atlasrag.domain.evidence import SourceAnchor
 from atlasrag.domain.ingestion.chunks import TableProvenance, TextChildProvenance
 from atlasrag.domain.ingestion.elements import normalize_section_path
@@ -84,6 +90,7 @@ _RetrievalChunkType = Annotated[
     RetrievalChunkType, BeforeValidator(validate_string_enum_input)
 ]
 _SourceType = Annotated[SourceType, BeforeValidator(validate_string_enum_input)]
+_DomainId = Annotated[StrictStr, AfterValidator(validate_domain_id)]
 _SectionPath = Annotated[
     tuple[StrictStr, ...], BeforeValidator(validate_ordered_collection_input)
 ]
@@ -183,6 +190,10 @@ class RetrievalRecord(FrozenModel):
     sparse_text: _IndexText
     dense_vector: _DenseVector
     structured_metadata: IndexStructuredMetadataV1
+    domain_id: _DomainId = DEFAULT_RESTRICTED_DOMAIN
+    classification_rank: Annotated[StrictInt, Field(ge=0, le=3)] = (
+        DEFAULT_CLASSIFICATION_RANK
+    )
 
     @model_validator(mode="after")
     def _parent_and_metadata_match_type(self) -> Self:

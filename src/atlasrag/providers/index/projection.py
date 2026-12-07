@@ -7,9 +7,10 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Annotated
 
-from pydantic import PlainSerializer, PlainValidator, StrictStr
+from pydantic import Field, PlainSerializer, PlainValidator, StrictInt, StrictStr
 
-from atlasrag.domain.base import FrozenModel
+from atlasrag.domain.base import DEFAULT_RESTRICTED_DOMAIN, FrozenModel
+from atlasrag.domain.enums import DEFAULT_CLASSIFICATION_RANK
 from atlasrag.domain.errors import ProviderResponseError
 
 
@@ -88,6 +89,10 @@ class MilvusRevisionProjection(FrozenModel):
         PlainValidator(_metadata),
         PlainSerializer(_thaw_json),
     ]
+    domain_id: StrictStr = DEFAULT_RESTRICTED_DOMAIN
+    classification_rank: Annotated[StrictInt, Field(ge=0, le=3)] = (
+        DEFAULT_CLASSIFICATION_RANK
+    )
 
 
 PROJECTION_FIELDS = tuple(MilvusRevisionProjection.model_fields)

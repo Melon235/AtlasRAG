@@ -396,6 +396,21 @@ STAGE12_PRODUCTION_FILES = frozenset(
         "server/web/__init__.py",
     }
 )
+STAGE13_PRODUCTION_FILES = frozenset(
+    {
+        "domain/mcp.py",
+        "mcp/__init__.py",
+        "mcp/config.py",
+        "mcp/auth.py",
+        "mcp/cache.py",
+        "mcp/revalidation.py",
+        "mcp/service.py",
+        "mcp/server.py",
+        "mcp/directory_files.py",
+        "mcp/local_runtime.py",
+        "repositories/postgres/domain_security.py",
+    }
+)
 STAGE2_PRODUCTION_FILES = frozenset(
     {
         "providers/cache/__init__.py",
@@ -942,6 +957,7 @@ def _production_manifest_violations(production_root: Path) -> tuple[str, ...]:
         | STAGE10_PRODUCTION_FILES
         | STAGE11_PRODUCTION_FILES
         | STAGE12_PRODUCTION_FILES
+        | STAGE13_PRODUCTION_FILES
     )
     if unexpected := sorted(actual_files - allowed_files):
         violations.append(f"unexpected production files: {unexpected}")
@@ -1080,6 +1096,7 @@ def _stub_package_violations(production_root: Path) -> tuple[str, ...]:
             | STAGE7_PRODUCTION_FILES
             | STAGE8_PRODUCTION_FILES
             | STAGE10_PRODUCTION_FILES
+            | STAGE13_PRODUCTION_FILES
             if path.startswith(f"{package_name}/")
         }
         if unexpected := actual_files - allowed_files:
@@ -1224,6 +1241,7 @@ def test_no_backend_client_provider_or_business_modules_exist() -> None:
             | STAGE10_PRODUCTION_FILES
             | STAGE11_PRODUCTION_FILES
             | STAGE12_PRODUCTION_FILES
+            | STAGE13_PRODUCTION_FILES
         ):
             continue
         tokens = {

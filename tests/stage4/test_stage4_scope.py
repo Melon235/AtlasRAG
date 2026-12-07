@@ -152,7 +152,9 @@ def test_fifteen_public_state_exports_remain_frozen() -> None:
 
 def test_no_new_migration_or_top_level_maintenance_graph() -> None:
     assert {p.name for p in (ROOT / "migrations/versions").glob("*.py")} == {
-        "20260928_0001_stage2_persistence.py"
+        "20260928_0001_stage2_persistence.py",
+        "20261203_0002_stage13_mcp_acl.py",
+        "20261207_0003_stage13_document_epoch.py",
     }
     assert {p.name for p in (ROOT / "src/atlasrag/graphs/indexing").glob("*.py")} == {
         "__init__.py",

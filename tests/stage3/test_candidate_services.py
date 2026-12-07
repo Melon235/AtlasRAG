@@ -249,6 +249,9 @@ async def test_prepare_new_candidate_installs_received_identity_and_commits_once
     assert result == _stored(factory, context)
     assert result.model_dump(mode="python") == {
         "document_id": context.document_id,
+        "domain_id": "default_restricted",
+        "classification_rank": 3,
+        "acl_principals": (),
         "file_name": context.source.file_name,
         "relative_source_path": context.source.relative_source_path,
         "source_type": context.source.source_type,

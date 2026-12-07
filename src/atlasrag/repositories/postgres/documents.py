@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
+from atlasrag.domain.base import validate_domain_id
+from atlasrag.domain.errors import CanonicalDataError, InvariantViolationError
 from atlasrag.repositories.postgres.errors import (
     marks_uow_failed,
     postgres_error_boundary,
@@ -33,12 +36,15 @@ _COLUMNS = """
     failed_stage,
     parse_metadata,
     created_at,
-    updated_at
+    updated_at,
+    domain_id,
+    classification_rank,
+    acl_principals
 """
 
 _UPSERT = f"""
     INSERT INTO documents ({_COLUMNS})
-    VALUES ({", ".join(["%s"] * 16)})
+    VALUES ({", ".join(["%s"] * 19)})
     ON CONFLICT (document_id) DO UPDATE SET
         file_name = EXCLUDED.file_name,
         relative_source_path = EXCLUDED.relative_source_path,
@@ -76,6 +82,9 @@ def _document_parameters(document: StoredDocument) -> tuple[object, ...]:
         Jsonb(serialized["parse_metadata"]),
         document.created_at,
         document.updated_at,
+        document.domain_id,
+        document.classification_rank,
+        Jsonb(list(document.acl_principals)),
     )
 
 
@@ -133,6 +142,91 @@ class DocumentRepository:
             )
             rows = await cursor.fetchall()
         return tuple(validate_canonical_row(StoredDocument, row) for row in rows)
+
+    @marks_uow_failed
+    async def list_published_in_domains(
+        self, domains: Sequence[str], document_ids: Sequence[str] | None
+    ) -> tuple[StoredDocument, ...]:
+        """Read current rows only for the requested domains and optional candidate IDs."""
+        self._guard()
+        if document_ids is not None and not document_ids:
+            return ()
+        params: tuple[object, ...] = (list(domains),)
+        subset = ""
+        if document_ids is not None:
+            subset = " AND document_id = ANY(%s)"
+            params += (list(document_ids),)
+        with postgres_error_boundary():
+            cursor = await self._connection.execute(
+                f"SELECT {_COLUMNS} FROM documents WHERE current_revision_id IS NOT NULL "
+                f"AND domain_id = ANY(%s){subset} ORDER BY document_id",
+                params,
+            )
+            rows = await cursor.fetchall()
+        return tuple(validate_canonical_row(StoredDocument, row) for row in rows)
+
+    @marks_uow_failed
+    async def update_security_metadata(
+        self,
+        document_id: str,
+        *,
+        domain_id: str,
+        classification_rank: int,
+        acl_principals: Sequence[str],
+        updated_at: datetime,
+    ) -> StoredDocument:
+        """Update document domain, classification_rank, and ACL principals in UoW."""
+        self._guard()
+        canonical_id = require_canonical_id(document_id)
+        try:
+            canonical_domain = validate_domain_id(domain_id)
+        except ValueError as error:
+            raise InvariantViolationError from error
+        if (
+            isinstance(classification_rank, bool)
+            or not isinstance(classification_rank, int)
+            or not 0 <= classification_rank <= 3
+        ):
+            raise InvariantViolationError
+        if (
+            not isinstance(updated_at, datetime)
+            or updated_at.tzinfo is None
+            or updated_at.utcoffset() != timedelta(0)
+        ):
+            raise InvariantViolationError
+        if isinstance(acl_principals, (str, bytes, bytearray)) or not isinstance(
+            acl_principals, Sequence
+        ):
+            raise InvariantViolationError
+        normalized_acl: list[str] = []
+        for item in acl_principals:
+            if not isinstance(item, str) or not item.strip() or "\x00" in item:
+                raise InvariantViolationError
+            normalized_acl.append(item)
+        unique_acl = sorted(set(normalized_acl))
+        with postgres_error_boundary():
+            cursor = await self._connection.execute(
+                f"""
+                UPDATE documents
+                SET domain_id = %s,
+                    classification_rank = %s,
+                    acl_principals = %s,
+                    updated_at = %s
+                WHERE document_id = %s
+                RETURNING {_COLUMNS}
+                """,
+                (
+                    canonical_domain,
+                    classification_rank,
+                    Jsonb(unique_acl),
+                    updated_at,
+                    canonical_id,
+                ),
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            raise CanonicalDataError
+        return validate_canonical_row(StoredDocument, row)
 
     async def _get_one(self, column: str, value: str) -> StoredDocument | None:
         self._guard()

@@ -18,6 +18,7 @@ from atlasrag.providers.index.projection import (
     IndexProjectionMalformedError,
     MilvusRevisionProjection,
 )
+from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
 from atlasrag.repositories.postgres.records import IngestionStatus
 from atlasrag.services.indexing.candidate import index_candidate
 from atlasrag.services.indexing.canonical import (
@@ -62,7 +63,13 @@ def _expected(candidate: CanonicalCandidate, runtime: RuntimeConfig) -> dict[str
     return {
         chunk.chunk_id: _json(
             build_expected_projection(
-                candidate.document, chunk, builder.build(chunk)
+                candidate.document,
+                chunk,
+                builder.build(chunk),
+                include_acl=runtime.part_i.milvus_schema_version
+                == MILVUS_SCHEMA_VERSION_V2_ACL,
+                domain_id=candidate.stored_document.domain_id,
+                classification_rank=candidate.stored_document.classification_rank,
             ).model_dump(mode="json")
         )
         for chunk in candidate.chunks

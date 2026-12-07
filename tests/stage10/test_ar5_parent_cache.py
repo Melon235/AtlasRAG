@@ -243,6 +243,15 @@ async def test_ar5_01_production_builder_wires_parent_cache_with_ttl_and_key_iso
             != expected_parent_key
         )
         assert query_cache_key("s", "f", "h").startswith("atlasrag:query:")
+        assert bundle_enabled.local_evidence is not None
+        before_mcp_read = len(factory.list_by_ids_calls)
+        (
+            mcp_parent,
+        ) = await bundle_enabled.local_evidence.services.parent_context.expand(
+            (ref_for(parent_stored, EvidenceType.TEXT_PARENT),)
+        )
+        assert len(factory.list_by_ids_calls) == before_mcp_read + 1
+        assert mcp_parent.content == parent_domain.raw_content
     finally:
         await bundle_enabled.close()
         await shared_enabled.deepseek_http.aclose()

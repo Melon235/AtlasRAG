@@ -28,6 +28,12 @@ from atlasrag.providers.index.models import (
 )
 
 COLLECTION_NAME = "atlas_chunks"
+MILVUS_SCHEMA_VERSION_V1 = "schema-v1"
+MILVUS_SCHEMA_VERSION_V2_ACL = "schema-v2-acl"
+SUPPORTED_MILVUS_SCHEMA_VERSIONS = frozenset(
+    {MILVUS_SCHEMA_VERSION_V1, MILVUS_SCHEMA_VERSION_V2_ACL}
+)
+MILVUS_DOMAIN_ID_MAX_LENGTH = 64
 BM25_FUNCTION_NAME = "atlas_bm25"
 DENSE_INDEX_NAME = "dense_hnsw"
 SPARSE_INDEX_NAME = "sparse_bm25"
@@ -125,9 +131,12 @@ def build_collection_schema(
     embedding_dimension: int,
     *,
     analyzer: str = "standard",
+    schema_version: str = MILVUS_SCHEMA_VERSION_V2_ACL,
 ) -> CollectionSchema:
     """Build the only collection schema AtlasRAG is allowed to create."""
 
+    if schema_version not in SUPPORTED_MILVUS_SCHEMA_VERSIONS:
+        raise InvariantViolationError
     dimension = _validated_dimension(embedding_dimension)
     analyzer_name = _validated_analyzer(analyzer)
     schema = MilvusClient.create_schema(
@@ -163,6 +172,16 @@ def build_collection_schema(
             field_name=field_name,
             datatype=DataType.VARCHAR,
             max_length=MILVUS_ENUM_MAX_LENGTH,
+        )
+    if schema_version == MILVUS_SCHEMA_VERSION_V2_ACL:
+        schema.add_field(
+            field_name="domain_id",
+            datatype=DataType.VARCHAR,
+            max_length=MILVUS_DOMAIN_ID_MAX_LENGTH,
+        )
+        schema.add_field(
+            field_name="classification_rank",
+            datatype=DataType.INT16,
         )
     schema.add_field(
         field_name="content",
@@ -561,10 +580,12 @@ def _expected_collection_description(
     *,
     analyzer: str,
     collection_name: str,
+    schema_version: str,
 ) -> dict[str, object]:
     raw = build_collection_schema(
         embedding_dimension,
         analyzer=analyzer,
+        schema_version=schema_version,
     ).to_dict()
     return {"collection_name": collection_name, **raw}
 
@@ -598,6 +619,7 @@ def collection_schema_mismatches(
     embedding_dimension: int,
     analyzer: str = "standard",
     collection_name: str = COLLECTION_NAME,
+    schema_version: str = MILVUS_SCHEMA_VERSION_V2_ACL,
 ) -> tuple[str, ...]:
     """Return every collection incompatibility; an empty tuple means compatible."""
 
@@ -606,6 +628,7 @@ def collection_schema_mismatches(
             embedding_dimension,
             analyzer=analyzer,
             collection_name=collection_name,
+            schema_version=schema_version,
         )
     )
     actual = normalize_collection_description(actual_description)

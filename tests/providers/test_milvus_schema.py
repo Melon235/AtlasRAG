@@ -138,12 +138,17 @@ def test_collection_schema_is_the_exact_frozen_baseline() -> None:
         "parent_id",
         "chunk_type",
         "source_type",
+        "domain_id",
+        "classification_rank",
         "content",
         "sparse_text",
         "dense_vector",
         "sparse_vector",
         "structured_metadata",
     }
+    assert fields["domain_id"]["type"] is DataType.VARCHAR
+    assert fields["domain_id"]["params"]["max_length"] == 64
+    assert fields["classification_rank"]["type"] is DataType.INT16
     assert fields["chunk_id"]["type"] is DataType.VARCHAR
     assert fields["chunk_id"]["is_primary"] is True
     assert fields["chunk_id"]["auto_id"] is False
@@ -413,6 +418,8 @@ def test_normalized_contracts_use_name_maps_not_response_order() -> None:
         "parent_id",
         "chunk_type",
         "source_type",
+        "domain_id",
+        "classification_rank",
         "content",
         "sparse_text",
         "dense_vector",

@@ -1,11 +1,23 @@
 """Shared Pydantic foundations for AtlasRAG domain contracts."""
 
+import re
 from collections.abc import Mapping
 from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, model_validator
 
 from atlasrag._canonical import validate_unicode_scalar_text
+
+DEFAULT_RESTRICTED_DOMAIN = "default_restricted"
+_DOMAIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def validate_domain_id(value: str) -> str:
+    """Validate one canonical enterprise domain identifier."""
+    cleaned = validate_unicode_scalar_text(value)
+    if _DOMAIN_ID_RE.fullmatch(cleaned) is None:
+        raise ValueError("domain_id must match ^[a-z0-9][a-z0-9._-]{0,63}$")
+    return cleaned
 
 
 def validate_ordered_collection_input(value: object) -> object:

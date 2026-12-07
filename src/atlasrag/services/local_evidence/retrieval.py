@@ -7,6 +7,7 @@ from time import monotonic
 from typing import Protocol
 
 from atlasrag.domain.enums import (
+    ClassificationLevel,
     RetrievalBranch,
     RetrievalBranchStatus,
     RetrievalChunkType,
@@ -218,9 +219,21 @@ class HybridRetrievalService:
         self._dense = dense
         self._bm25 = bm25
 
-    async def retrieve(self, request: LocalRetrievalRequest) -> HybridRetrieval:
-        scope = self._scope_builder.build(request)
-        published = await self._snapshot.load()
+    async def retrieve(
+        self,
+        request: LocalRetrievalRequest,
+        *,
+        authorized_domains: tuple[str, ...] | None = None,
+        classification_ceiling: ClassificationLevel | None = None,
+        published: PublishedRevisionSet | None = None,
+    ) -> HybridRetrieval:
+        scope = self._scope_builder.build(
+            request,
+            authorized_domains=authorized_domains,
+            classification_ceiling=classification_ceiling,
+        )
+        if published is None:
+            published = await self._snapshot.load()
         compiled = self._compiler.compile(scope, published)
         if compiled.empty:
             return HybridRetrieval(

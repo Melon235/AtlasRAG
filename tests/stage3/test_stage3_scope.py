@@ -87,4 +87,8 @@ def test_stage3_adds_no_database_migration() -> None:
         if path.name != "__init__.py"
     )
 
-    assert migrations == ["20260928_0001_stage2_persistence.py"]
+    assert migrations == [
+        "20260928_0001_stage2_persistence.py",
+        "20261203_0002_stage13_mcp_acl.py",
+        "20261207_0003_stage13_document_epoch.py",
+    ]

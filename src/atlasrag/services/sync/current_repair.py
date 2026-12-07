@@ -23,6 +23,7 @@ from atlasrag.providers.embedding.base import (
     EmbeddingProvider,
     validate_embedding_output,
 )
+from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
 from atlasrag.repositories.postgres.records import StoredChunk, StoredDocument
 from atlasrag.services.indexing.ports import CandidateIndex
 from atlasrag.services.indexing.records import (
@@ -192,6 +193,10 @@ class CurrentIndexRepairService:
             document,
             chunks,
             representation_version=self._effective_representation_version(stored),
+            include_acl=self._runtime.part_i.milvus_schema_version
+            == MILVUS_SCHEMA_VERSION_V2_ACL,
+            domain_id=stored.domain_id,
+            classification_rank=stored.classification_rank,
         )
         return (
             _Current(
@@ -260,6 +265,8 @@ class CurrentIndexRepairService:
                         chunk,
                         representation,
                         vector,
+                        domain_id=current.stored_document.domain_id,
+                        classification_rank=current.stored_document.classification_rank,
                     )
                 )
                 for chunk, representation, vector in zip(

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from time import monotonic
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from atlasrag.application.retrieval import RetrievalExecution
@@ -19,7 +21,7 @@ from atlasrag.domain.errors import (
 from atlasrag.domain.observation import observation_invocation
 from atlasrag.domain.requests import UserTurnRequest
 from atlasrag.domain.results import FinalResponse
-from atlasrag.runtime.cache_freshness import CacheFreshnessBarrier
+from atlasrag.runtime.cache_freshness import CacheFreshnessBarrier, CacheFreshnessState
 from atlasrag.runtime.gate import RuntimeGate
 from atlasrag.runtime.health import HealthRegistry, HealthSnapshot
 from atlasrag.runtime.maintenance import MaintenanceCoordinator
@@ -36,6 +38,11 @@ from atlasrag.services.sync.models import (
 )
 from atlasrag.services.sync.source_safety import SourceSafetyResult
 
+if TYPE_CHECKING:
+    from atlasrag.providers.cache.redis import RedisCacheProvider
+    from atlasrag.repositories.postgres.uow import PostgresUnitOfWork
+    from atlasrag.services.local_evidence.service import LocalEvidenceServices
+
 
 @dataclass(frozen=True)
 class QueryResponseEnvelope:
@@ -43,6 +50,13 @@ class QueryResponseEnvelope:
     response: FinalResponse
     cache_status: QueryCacheStatus = QueryCacheStatus.UNKNOWN
     elapsed_ms: float | None = None
+
+
+@dataclass(frozen=True)
+class LocalEvidenceAccess:
+    services: LocalEvidenceServices
+    uow_factory: Callable[[], PostgresUnitOfWork]
+    redis: RedisCacheProvider
 
 
 @dataclass
@@ -68,6 +82,7 @@ class CoordinatorDependencies:
     ) = None
     on_shutdown_settled: Callable[[], Awaitable[None] | None] | None = None
     manual_health_refresh_cooldown_seconds: float = 1.0
+    local_evidence: LocalEvidenceAccess | None = None
 
 
 async def _noop() -> None:
@@ -82,6 +97,10 @@ class ApplicationCoordinator:
         self._last_health_generation = 0
         self._ownership_acquired_here = False
         self._shutdown_lock = asyncio.Lock()
+
+    @property
+    def local_evidence(self) -> LocalEvidenceAccess | None:
+        return self._deps.local_evidence
 
     @property
     def gate(self) -> RuntimeGate:
@@ -167,6 +186,24 @@ class ApplicationCoordinator:
                     raise
                 raise asyncio.CancelledError from error
             raise RuntimeBootstrapFailedError from error
+
+    @asynccontextmanager
+    async def local_evidence_lease(self) -> AsyncIterator[bool]:
+        """Track local evidence work through maintenance and shutdown, without a web probe."""
+        lease = await self._deps.gate.acquire_query()
+        try:
+            current = self._begin_operation(TaskKind.QUERY)
+        except BaseException:
+            await lease.release()
+            raise
+        try:
+            await self._deps.freshness.recover_if_due()
+            yield self._deps.freshness.state is CacheFreshnessState.TRUSTED
+        finally:
+            try:
+                await lease.release()
+            finally:
+                self._deps.tasks.unregister(current)
 
     async def run_query(
         self,

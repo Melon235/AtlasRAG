@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -44,6 +45,7 @@ from atlasrag.runtime.composition import (
     SharedResources,
     validate_shared_resource_contracts,
 )
+from atlasrag.runtime.coordinator import LocalEvidenceAccess
 from atlasrag.services.answer.citations import CitationResolver
 from atlasrag.services.answer.compression import IdentityCompression
 from atlasrag.services.answer.generation_input import GenerationInputBuilder
@@ -378,4 +380,9 @@ async def build_default_business(shared: SharedResources) -> BusinessBundle:
         verify=run_verify,
         close=close_business,
         retrieval_with_facts=retrieval.run_with_facts,
+        local_evidence=LocalEvidenceAccess(
+            replace(local_services, parent_context=ParentContextService(factory)),
+            lambda: PostgresUnitOfWork(shared.pool),
+            shared.redis_provider,
+        ),
     )

@@ -24,11 +24,13 @@ from pydantic import (
 
 from atlasrag._canonical import validate_unicode_scalar_text
 from atlasrag.domain.base import (
+    DEFAULT_RESTRICTED_DOMAIN,
     FrozenModel,
+    validate_domain_id,
     validate_ordered_collection_input,
     validate_string_enum_input,
 )
-from atlasrag.domain.enums import SourceType
+from atlasrag.domain.enums import DEFAULT_CLASSIFICATION_RANK, SourceType
 from atlasrag.domain.evidence import LocalProvenance, SourceAnchor
 
 
@@ -166,6 +168,7 @@ def _postgres_source_anchor(value: SourceAnchor | None) -> SourceAnchor | None:
 
 
 CanonicalId = Annotated[StrictStr, AfterValidator(_canonical_identifier)]
+DomainId = Annotated[StrictStr, AfterValidator(validate_domain_id)]
 _NonblankString = Annotated[StrictStr, AfterValidator(_nonblank)]
 _PostgresText = Annotated[StrictStr, AfterValidator(_postgres_text)]
 _SectionPath = Annotated[
@@ -203,6 +206,19 @@ class StoredDocument(FrozenModel):
     )
     created_at: AwareDatetime
     updated_at: AwareDatetime
+    domain_id: DomainId = DEFAULT_RESTRICTED_DOMAIN
+    classification_rank: Annotated[StrictInt, Field(ge=0, le=3)] = (
+        DEFAULT_CLASSIFICATION_RANK
+    )
+    acl_principals: Annotated[
+        tuple[_NonblankString, ...],
+        BeforeValidator(validate_ordered_collection_input),
+    ] = ()
+
+    @field_validator("acl_principals")
+    @classmethod
+    def _canonical_acl_principals(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(sorted(set(value)))
 
     @field_validator("relative_source_path")
     @classmethod
@@ -301,3 +317,12 @@ class RuntimeMetadata(FrozenModel):
     """Singleton correctness marker persisted with caller-owned transactions."""
 
     query_cache_invalidation_required: StrictBool = False
+
+
+class DomainSecurityState(FrozenModel):
+    """Canonical PostgreSQL authoritative security epoch state for one domain."""
+
+    domain_id: DomainId
+    domain_epoch: Annotated[StrictInt, Field(ge=1)]
+    min_token_iat: Annotated[StrictInt, Field(ge=0)]
+    updated_at: AwareDatetime

@@ -148,6 +148,8 @@ def test_request_and_scope_models_have_exact_field_sets() -> None:
         "source_type",
         "sheet_name",
         "chunk_types",
+        "authorized_domains",
+        "classification_ceiling",
     )
 
 
@@ -299,6 +301,8 @@ def test_resolved_scope_is_flattened_and_requires_retrievable_chunk_types() -> N
             RetrievalChunkType.TEXT_CHILD,
             RetrievalChunkType.TABLE,
         ),
+        "authorized_domains": None,
+        "classification_ceiling": None,
     }
     assert isinstance(scope.chunk_types, tuple)
     assert not hasattr(scope, "filters")

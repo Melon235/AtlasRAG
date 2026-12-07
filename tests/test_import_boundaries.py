@@ -561,3 +561,49 @@ def test_server_launcher_rejects_web_app_frameworks_and_allows_uvicorn(
     assert (
         f"server launcher module may not import '{forbidden}'" in blocked_result.stderr
     )
+
+
+@pytest.mark.parametrize(
+    ("forbidden", "expected_prefix"),
+    [
+        ("atlasrag.providers.web", "atlasrag.providers.web"),
+        ("atlasrag.providers.web.searxng", "atlasrag.providers.web"),
+        ("atlasrag.services.web_evidence", "atlasrag.services.web_evidence"),
+        ("atlasrag.graphs.web_evidence", "atlasrag.graphs.web_evidence"),
+        (
+            "atlasrag.providers.generation.deepseek",
+            "atlasrag.providers.generation.deepseek",
+        ),
+        ("atlasrag.services.rag_core", "atlasrag.services.rag_core"),
+        ("atlasrag.graphs.rag_core", "atlasrag.graphs.rag_core"),
+        ("atlasrag.services.answer", "atlasrag.services.answer"),
+        ("atlasrag.graphs.answer", "atlasrag.graphs.answer"),
+        ("fastapi", "fastapi"),
+        ("starlette", "starlette"),
+        ("uvicorn", "uvicorn"),
+    ],
+)
+def test_mcp_modules_reject_web_llm_and_web_framework_imports(
+    tmp_path: Path, forbidden: str, expected_prefix: str
+) -> None:
+    target = tmp_path / "src" / "atlasrag" / "mcp" / "auth.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"import {forbidden}\n", encoding="utf-8")
+
+    result = run_checker(tmp_path)
+
+    assert result.returncode != 0
+    assert f"mcp module may not import '{expected_prefix}'" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "layer",
+    ["runtime", "graphs", "services", "application", "domain"],
+)
+def test_core_layers_reject_mcp_imports(tmp_path: Path, layer: str) -> None:
+    write_layer_module(tmp_path, layer, "import atlasrag.mcp\n")
+
+    result = run_checker(tmp_path)
+
+    assert result.returncode != 0
+    assert f"{layer} layer may not import 'atlasrag.mcp'" in result.stderr

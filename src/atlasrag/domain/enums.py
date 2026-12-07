@@ -118,3 +118,40 @@ class TraceStatus(StrEnum):
     OK = "OK"
     DEGRADED = "DEGRADED"
     ERROR = "ERROR"
+
+
+class ClassificationLevel(StrEnum):
+    """Ordered enterprise data classification levels (ranks 0..3)."""
+
+    PUBLIC_INTERNAL = "PUBLIC_INTERNAL"
+    INTERNAL = "INTERNAL"
+    CONFIDENTIAL = "CONFIDENTIAL"
+    RESTRICTED = "RESTRICTED"
+
+    def classification_rank(self) -> int:
+        """Return numeric security rank (0=PUBLIC_INTERNAL .. 3=RESTRICTED)."""
+        return _CLASSIFICATION_RANKS[self]
+
+
+_CLASSIFICATION_RANKS: dict[ClassificationLevel, int] = {
+    ClassificationLevel.PUBLIC_INTERNAL: 0,
+    ClassificationLevel.INTERNAL: 1,
+    ClassificationLevel.CONFIDENTIAL: 2,
+    ClassificationLevel.RESTRICTED: 3,
+}
+DEFAULT_CLASSIFICATION_RANK = _CLASSIFICATION_RANKS[ClassificationLevel.RESTRICTED]
+
+
+def classification_rank(level: ClassificationLevel) -> int:
+    """Return numeric security rank (0=PUBLIC_INTERNAL .. 3=RESTRICTED)."""
+    return _CLASSIFICATION_RANKS[level]
+
+
+def min_classification(
+    left: ClassificationLevel,
+    right: ClassificationLevel | None,
+) -> ClassificationLevel:
+    """Return the lower (more restrictive) classification ceiling."""
+    if right is None:
+        return left
+    return left if classification_rank(left) <= classification_rank(right) else right

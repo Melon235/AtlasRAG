@@ -102,7 +102,20 @@ STAGE11_CORE_LAYERS = frozenset(
         "services",
     }
 )
-STAGE11_CORE_FORBIDDEN_PREFIXES = ("atlasrag.server", "atlasrag.cli")
+STAGE11_CORE_FORBIDDEN_PREFIXES = ("atlasrag.server", "atlasrag.cli", "atlasrag.mcp")
+STAGE13_MCP_FORBIDDEN_PREFIXES = (
+    "atlasrag.providers.web",
+    "atlasrag.services.web_evidence",
+    "atlasrag.graphs.web_evidence",
+    "atlasrag.providers.generation.deepseek",
+    "atlasrag.services.rag_core",
+    "atlasrag.graphs.rag_core",
+    "atlasrag.services.answer",
+    "atlasrag.graphs.answer",
+    "fastapi",
+    "starlette",
+    "uvicorn",
+)
 STAGE11_FRAMEWORK_FREE_SERVER_MODULES = frozenset(
     {
         "src/atlasrag/server/__init__.py",
@@ -381,6 +394,26 @@ def scan_file(path: Path, root: Path) -> list[Diagnostic]:
     layer = _architecture_layer(relative_path)
     stage3_boundary = _stage3_boundary(relative_path)
     for node in ast.walk(tree):
+        if relative_path.startswith("src/atlasrag/mcp/") and isinstance(node, ast.Call):
+            # Also check literal dynamic imports in optional provider loading paths.
+            function = ast.unparse(node.func)
+            if (
+                function in {"import_module", "importlib.import_module", "__import__"}
+                and node.args
+            ):
+                name = node.args[0]
+                if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                    forbidden = _matching_prefix(
+                        STAGE13_MCP_FORBIDDEN_PREFIXES, name.value
+                    )
+                    if forbidden is not None:
+                        diagnostics.append(
+                            Diagnostic(
+                                relative_path,
+                                node.lineno,
+                                f"mcp module may not import '{forbidden}'",
+                            )
+                        )
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             targets = _import_targets(node, path, root)
             if relative_path.startswith("src/atlasrag/services/indexing/"):
@@ -643,6 +676,29 @@ def scan_file(path: Path, root: Path) -> list[Diagnostic]:
                             relative_path,
                             node.lineno,
                             f"server launcher module may not import '{forbidden_asgi_app}'",
+                        )
+                    )
+                    continue
+            if relative_path.startswith("src/atlasrag/mcp/"):
+                forbidden_mcp = next(
+                    (
+                        prefix
+                        for target in targets
+                        if (
+                            prefix := _matching_prefix(
+                                STAGE13_MCP_FORBIDDEN_PREFIXES, target
+                            )
+                        )
+                        is not None
+                    ),
+                    None,
+                )
+                if forbidden_mcp is not None:
+                    diagnostics.append(
+                        Diagnostic(
+                            relative_path,
+                            node.lineno,
+                            f"mcp module may not import '{forbidden_mcp}'",
                         )
                     )
                     continue

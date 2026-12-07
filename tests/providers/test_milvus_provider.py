@@ -420,6 +420,8 @@ async def test_replace_revision_set_projects_only_insertable_fields_in_order() -
         "parent_id",
         "chunk_type",
         "source_type",
+        "domain_id",
+        "classification_rank",
         "content",
         "sparse_text",
         "dense_vector",

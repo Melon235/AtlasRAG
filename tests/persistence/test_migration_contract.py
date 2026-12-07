@@ -15,6 +15,8 @@ from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 REVISION = "20260928_0001"
+STAGE13_ACL_REVISION = "20261203_0002"
+STAGE13_HEAD_REVISION = "20261207_0003"
 MIGRATION = ROOT / "migrations/versions/20260928_0001_stage2_persistence.py"
 
 
@@ -37,7 +39,7 @@ def _offline(*args: str) -> subprocess.CompletedProcess[str]:
 
 @pytest.fixture(scope="module")
 def sql() -> str:
-    result = _offline("upgrade", "head", "--sql")
+    result = _offline("upgrade", REVISION, "--sql")
     assert result.returncode == 0, result.stderr + result.stdout
     return re.sub(r"\s+", " ", result.stdout).strip()
 
@@ -57,9 +59,15 @@ def test_one_linear_append_only_revision() -> None:
     assert (ROOT / "alembic.ini").is_file(), "migration entrypoint is missing"
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
     revisions = list(scripts.walk_revisions())
-    assert scripts.get_heads() == [REVISION]
-    assert len(revisions) == 1
-    assert revisions[0].down_revision is None
+    assert scripts.get_heads() == [STAGE13_HEAD_REVISION]
+    assert [rev.revision for rev in revisions] == [
+        STAGE13_HEAD_REVISION,
+        STAGE13_ACL_REVISION,
+        REVISION,
+    ]
+    assert revisions[0].down_revision == STAGE13_ACL_REVISION
+    assert revisions[1].down_revision == REVISION
+    assert revisions[2].down_revision is None
 
 
 def test_only_canonical_business_tables_and_alembic_version(sql: str) -> None:

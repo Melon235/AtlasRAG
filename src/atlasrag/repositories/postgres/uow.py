@@ -15,6 +15,7 @@ from psycopg.rows import DictRow
 from atlasrag.domain.errors import InvariantViolationError
 from atlasrag.repositories.postgres.chunks import ChunkRepository
 from atlasrag.repositories.postgres.documents import DocumentRepository
+from atlasrag.repositories.postgres.domain_security import DomainSecurityRepository
 from atlasrag.repositories.postgres.elements import ElementRepository
 from atlasrag.repositories.postgres.errors import postgres_error_boundary
 from atlasrag.repositories.postgres.runtime_metadata import RuntimeMetadataRepository
@@ -46,6 +47,7 @@ class PostgresUnitOfWork:
         self._elements: ElementRepository | None = None
         self._chunks: ChunkRepository | None = None
         self._runtime_metadata: RuntimeMetadataRepository | None = None
+        self._domain_security: DomainSecurityRepository | None = None
 
     @property
     def documents(self) -> DocumentRepository:
@@ -70,6 +72,12 @@ class PostgresUnitOfWork:
         self._assert_active()
         assert self._runtime_metadata is not None
         return self._runtime_metadata
+
+    @property
+    def domain_security(self) -> DomainSecurityRepository:
+        self._assert_active()
+        assert self._domain_security is not None
+        return self._domain_security
 
     async def __aenter__(self) -> Self:
         if self._state is not _State.NEW:
@@ -97,6 +105,11 @@ class PostgresUnitOfWork:
             mark_failed=self._mark_failed,
         )
         self._runtime_metadata = RuntimeMetadataRepository(
+            connection,
+            ensure_active=self._assert_active,
+            mark_failed=self._mark_failed,
+        )
+        self._domain_security = DomainSecurityRepository(
             connection,
             ensure_active=self._assert_active,
             mark_failed=self._mark_failed,

@@ -7,10 +7,13 @@ from contextlib import aclosing
 from dataclasses import dataclass
 
 from atlasrag.config.models import RuntimeConfig
+from atlasrag.domain.base import DEFAULT_RESTRICTED_DOMAIN
+from atlasrag.domain.enums import DEFAULT_CLASSIFICATION_RANK
 from atlasrag.domain.errors import CanonicalDataError
 from atlasrag.domain.ingestion.chunks import ChunkRecord, ChunkType
 from atlasrag.domain.ingestion.document import DocumentContainer
 from atlasrag.domain.ingestion.validation import ValidationOutcome
+from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
 from atlasrag.repositories.postgres.records import StoredDocument
 from atlasrag.services.indexing.records import build_expected_projection
 from atlasrag.services.indexing.representation import (
@@ -46,6 +49,9 @@ def expected_current_projection(
     chunks: tuple[ChunkRecord, ...],
     *,
     representation_version: str,
+    domain_id: str = DEFAULT_RESTRICTED_DOMAIN,
+    classification_rank: int = DEFAULT_CLASSIFICATION_RANK,
+    include_acl: bool = True,
 ) -> dict[str, str]:
     builder = RepresentationBuilder(
         representation_profile_for_version(representation_version),
@@ -53,9 +59,14 @@ def expected_current_projection(
     )
     return {
         chunk.chunk_id: _json(
-            build_expected_projection(document, chunk, builder.build(chunk)).model_dump(
-                mode="json"
-            )
+            build_expected_projection(
+                document,
+                chunk,
+                builder.build(chunk),
+                include_acl=include_acl,
+                domain_id=domain_id,
+                classification_rank=classification_rank,
+            ).model_dump(mode="json")
         )
         for chunk in chunks
         if chunk.chunk_type is not ChunkType.TEXT_PARENT
@@ -112,6 +123,10 @@ async def _load_one(
             document,
             chunks,
             representation_version=runtime.part_i.representation_version,
+            include_acl=runtime.part_i.milvus_schema_version
+            == MILVUS_SCHEMA_VERSION_V2_ACL,
+            domain_id=stored.domain_id,
+            classification_rank=stored.classification_rank,
         ),
     )
 

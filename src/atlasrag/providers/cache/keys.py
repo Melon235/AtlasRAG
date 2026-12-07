@@ -69,3 +69,31 @@ def query_cache_key(
         f"atlasrag:query:{_key_component(session_id)}:"
         f"{_key_component(runtime_fingerprint)}:{_key_component(request_hash)}"
     )
+
+
+def mcp_evidence_cache_key(
+    auth_scope_digest: str,
+    principal_acl_digest: str,
+    domain_epochs_digest: str,
+    pipeline_fp: str,
+    retrieval_semantics_fp: str,
+    canonical_req_hash: str,
+) -> str:
+    components = (
+        auth_scope_digest,
+        principal_acl_digest,
+        domain_epochs_digest,
+        pipeline_fp,
+        retrieval_semantics_fp,
+        canonical_req_hash,
+    )
+    return "atlasrag:mcp:evidence:" + ":".join(
+        _key_component(part) for part in components
+    )
+
+
+def validate_mcp_evidence_key(key: str) -> None:
+    prefix = "atlasrag:mcp:evidence:"
+    parts = key.removeprefix(prefix).split(":")
+    if len(parts) != 6 or key != mcp_evidence_cache_key(*parts):
+        raise InvariantViolationError

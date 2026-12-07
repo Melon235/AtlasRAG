@@ -24,6 +24,7 @@ from atlasrag.providers.cache.keys import (
     QUERY_WRITE_FENCE_KEY,
     parent_cache_key,
     query_cache_key,
+    validate_mcp_evidence_key,
     validate_write_fence_input,
 )
 from atlasrag.providers.cache.models import CachedParentContext, CachedQueryResult
@@ -309,20 +310,7 @@ class RedisCacheProvider:
         key = query_cache_key(session_id, runtime_fingerprint, request_hash)
         payload = value.model_dump_json()
         if write_fence is not None:
-            token = validate_write_fence_input(write_fence)
-            with _redis_error_boundary():
-                result = await cast(
-                    Awaitable[object],
-                    self._client.eval(
-                        _PUT_FENCED_QUERY_SCRIPT,
-                        2,
-                        key,
-                        QUERY_WRITE_FENCE_KEY,
-                        payload,
-                        str(ttl),
-                        token,
-                    ),
-                )
+            return await self._put_with_fence(key, payload, ttl, write_fence)
         else:
             with _redis_error_boundary():
                 result = await cast(
@@ -336,6 +324,40 @@ class RedisCacheProvider:
                         str(ttl),
                     ),
                 )
+        return _validate_eval_write_fence_result(result)
+
+    async def get_mcp_evidence_payload(self, key: str) -> bytes | str | None:
+        validate_mcp_evidence_key(key)
+        raw = await self._get(key)
+        if raw is None or isinstance(raw, (str, bytes)):
+            return raw
+        raise ProviderResponseError
+
+    async def put_fenced_mcp_evidence_payload(
+        self, key: str, payload: str, *, write_fence: str, ttl_seconds: int
+    ) -> bool:
+        validate_mcp_evidence_key(key)
+        if _positive_integer(ttl_seconds) > 86_400:
+            raise InvariantViolationError
+        return await self._put_with_fence(key, payload, ttl_seconds, write_fence)
+
+    async def _put_with_fence(
+        self, key: str, payload: str, ttl: int, write_fence: str
+    ) -> bool:
+        token = validate_write_fence_input(write_fence)
+        with _redis_error_boundary():
+            result = await cast(
+                Awaitable[object],
+                self._client.eval(
+                    _PUT_FENCED_QUERY_SCRIPT,
+                    2,
+                    key,
+                    QUERY_WRITE_FENCE_KEY,
+                    payload,
+                    str(ttl),
+                    token,
+                ),
+            )
         return _validate_eval_write_fence_result(result)
 
     async def invalidate_queries(self) -> int:

@@ -25,6 +25,7 @@ from atlasrag.domain.errors import (
     RuntimeOwnershipConflictError,
     RuntimeShutdownFailedError,
 )
+from atlasrag.mcp.config import McpConfig
 from atlasrag.runtime.composition import ApplicationComposition
 from atlasrag.runtime.coordinator import ApplicationCoordinator
 from atlasrag.runtime.ownership import (
@@ -248,11 +249,13 @@ class ServerLauncher:
         runtime_config: RuntimeConfig,
         server_config: ServerConfig,
         coordinator_factory: LauncherCoordinatorFactory | None = None,
+        mcp_config: McpConfig | None = None,
         log_level: str | None = None,
     ) -> None:
         self._runtime_config = runtime_config
         self._server_config = server_config
         self._coordinator_factory = coordinator_factory
+        self._mcp_config = mcp_config
         self._log_level = log_level
         self._state_dir = canonical_state_directory(server_config)
         self._event_bus = InvocationEventBus()
@@ -462,6 +465,7 @@ class ServerLauncher:
             control_token_provider=lambda: self._control_token,
             event_bus=self._event_bus,
             shutdown_owner=shutdown_owner,
+            mcp_config=self._mcp_config,
         )
         self._app = app
         config = build_uvicorn_config(
@@ -581,3 +585,27 @@ class ServerLauncher:
         """Execute the managed single-worker Uvicorn server synchronously."""
 
         return asyncio.run(self.serve(sockets=sockets))
+
+
+def serve_directory_mcp(
+    host: str, port: int, root: Path, manifest: Path | None, config: McpConfig
+) -> int:
+    """Launch the isolated, CPU-only directory demonstration on loopback."""
+    from atlasrag.mcp.config import McpAuthMode
+    from atlasrag.mcp.local_runtime import create_local_directory_mcp_app
+
+    host = validate_loopback_host(host)
+    if (
+        not 1 <= port <= 65535
+        or not config.enabled
+        or config.auth_mode is not McpAuthMode.HS256_SHARED_SECRET
+    ):
+        raise ValueError(
+            "Directory mode requires an enabled HS256 configuration and a valid port"
+        )
+    app = create_local_directory_mcp_app(root, config, manifest)
+    server = uvicorn.Server(
+        uvicorn.Config(app, host=host, port=port, workers=1, access_log=False)
+    )
+    server.run()
+    return EXIT_OK if server.started else EXIT_OPERATIONAL_ERROR

@@ -4,13 +4,29 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Self
+from typing import Annotated, Self
 
-from pydantic import StrictStr, field_validator, model_validator
+from pydantic import (
+    BeforeValidator,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
-from atlasrag.domain.base import FrozenModel
-from atlasrag.domain.enums import RetrievalChunkType
-from atlasrag.domain.errors import CanonicalDataError
+from atlasrag.domain.base import (
+    DEFAULT_RESTRICTED_DOMAIN,
+    FrozenModel,
+    validate_domain_id,
+    validate_ordered_collection_input,
+)
+from atlasrag.domain.enums import (
+    DEFAULT_CLASSIFICATION_RANK,
+    ClassificationLevel,
+    RetrievalChunkType,
+)
+from atlasrag.domain.errors import CanonicalDataError, InvariantViolationError
 from atlasrag.domain.ingestion.source import (
     derive_revision_id,
     validate_document_id,
@@ -29,9 +45,18 @@ class PublishedRevision(FrozenModel):
     revision_id: StrictStr
     file_name: StrictStr
     source_type: StrictStr
+    domain_id: StrictStr = DEFAULT_RESTRICTED_DOMAIN
+    classification_rank: Annotated[StrictInt, Field(ge=0, le=3)] = (
+        DEFAULT_CLASSIFICATION_RANK
+    )
+    acl_principals: Annotated[
+        tuple[StrictStr, ...],
+        BeforeValidator(validate_ordered_collection_input),
+    ] = ()
 
     _document_id = field_validator("document_id")(validate_document_id)
     _revision_id = field_validator("revision_id")(validate_revision_id)
+    _domain_id = field_validator("domain_id")(validate_domain_id)
 
 
 class PublishedRevisionSet(FrozenModel):
@@ -70,6 +95,11 @@ class PublishedRevisionSnapshotService:
     async def load(self) -> PublishedRevisionSet:
         async with self._uow_factory() as unit:
             documents = await unit.documents.list()
+        return self.from_documents(documents)
+
+    @staticmethod
+    def from_documents(documents: tuple[StoredDocument, ...]) -> PublishedRevisionSet:
+        """Validate documents already read inside a caller-owned snapshot."""
         revisions: list[PublishedRevision] = []
         for stored in documents:
             document = StoredDocument.model_validate(stored)
@@ -97,6 +127,9 @@ class PublishedRevisionSnapshotService:
                         revision_id=document.current_revision_id,
                         file_name=document.file_name,
                         source_type=document.source_type.value,
+                        domain_id=document.domain_id,
+                        classification_rank=document.classification_rank,
+                        acl_principals=document.acl_principals,
                     )
                 )
             except (CanonicalDataError, ValueError):
@@ -107,8 +140,18 @@ class PublishedRevisionSnapshotService:
 class RetrievalScopeBuilder:
     """Build the one deterministic scope shared by Dense and BM25."""
 
-    def build(self, request: LocalRetrievalRequest) -> ResolvedRetrievalScope:
+    def build(
+        self,
+        request: LocalRetrievalRequest,
+        *,
+        authorized_domains: tuple[str, ...] | None = None,
+        classification_ceiling: ClassificationLevel | None = None,
+    ) -> ResolvedRetrievalScope:
         request = LocalRetrievalRequest.model_validate(request)
+        if authorized_domains is not None and not authorized_domains:
+            raise InvariantViolationError
+        if (authorized_domains is None) != (classification_ceiling is None):
+            raise InvariantViolationError
         filters = request.filters
         return ResolvedRetrievalScope(
             file_name=None if filters is None else filters.file_name,
@@ -118,6 +161,8 @@ class RetrievalScopeBuilder:
                 RetrievalChunkType.TEXT_CHILD,
                 RetrievalChunkType.TABLE,
             ),
+            authorized_domains=authorized_domains,
+            classification_ceiling=classification_ceiling,
         )
 
 
@@ -142,6 +187,10 @@ class RetrievalFilterCompiler:
         scope: ResolvedRetrievalScope,
         published: PublishedRevisionSet,
     ) -> CompiledRetrievalFilter:
+        if scope.authorized_domains is not None and not scope.authorized_domains:
+            raise InvariantViolationError
+        if (scope.authorized_domains is None) != (scope.classification_ceiling is None):
+            raise InvariantViolationError
         scope = ResolvedRetrievalScope.model_validate(scope)
         published = PublishedRevisionSet.model_validate(published)
         if not published.revisions:
@@ -155,6 +204,17 @@ class RetrievalFilterCompiler:
             clauses.append(
                 'structured_metadata["provenance"]["sheet_name"] == '
                 f"{_literal(scope.sheet_name)}"
+            )
+        if (
+            scope.authorized_domains is not None
+            and scope.classification_ceiling is not None
+        ):
+            domains = ", ".join(
+                _literal(domain_id) for domain_id in scope.authorized_domains
+            )
+            clauses.append(f"domain_id in [{domains}]")
+            clauses.append(
+                f"classification_rank <= {scope.classification_ceiling.classification_rank()}"
             )
         chunk_types = ", ".join(_literal(item.value) for item in scope.chunk_types)
         clauses.append(f"chunk_type in [{chunk_types}]")

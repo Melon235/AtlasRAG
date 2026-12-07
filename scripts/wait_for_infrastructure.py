@@ -24,6 +24,7 @@ from atlasrag.providers.index.models import (
     MILVUS_DENSE_VECTOR_MAX_DIMENSION,
     MILVUS_DENSE_VECTOR_MIN_DIMENSION,
 )
+from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V1
 from atlasrag.repositories.postgres.pool import PostgresPool
 
 _SERVICE_NAMES = ("postgres", "redis", "milvus", "searxng")
@@ -42,6 +43,7 @@ class ProbeConfig:
     wait_timeout_seconds: float
     probe_timeout_seconds: float
     poll_seconds: float
+    milvus_schema_version: str = MILVUS_SCHEMA_VERSION_V1
 
 
 def _required_environment(name: str) -> str:
@@ -105,6 +107,9 @@ def config_from_environment() -> ProbeConfig:
     return ProbeConfig(
         postgres_dsn=_required_environment("ATLASRAG_POSTGRES_DSN"),
         redis_url=_required_environment("ATLASRAG_REDIS_URL"),
+        milvus_schema_version=os.environ.get(
+            "ATLASRAG_MILVUS_SCHEMA_VERSION", MILVUS_SCHEMA_VERSION_V1
+        ),
         milvus_uri=_http_url("ATLASRAG_MILVUS_URI"),
         milvus_collection=_milvus_collection(),
         embedding_dimension=_embedding_dimension(),
@@ -250,6 +255,7 @@ async def _probe_milvus(config: ProbeConfig) -> None:
             client,
             collection_name=config.milvus_collection,
             embedding_dimension=config.embedding_dimension,
+            schema_version=config.milvus_schema_version,
             timeout_seconds=config.probe_timeout_seconds,
         )
         # Readiness includes idempotent adapter initialization so a missing

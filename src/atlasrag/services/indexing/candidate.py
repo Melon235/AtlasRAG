@@ -85,7 +85,14 @@ async def _write_batch(
     )
     records = tuple(
         map_retrieval_record_to_milvus(
-            build_retrieval_record(candidate.document, chunk, representation, vector)
+            build_retrieval_record(
+                candidate.document,
+                chunk,
+                representation,
+                vector,
+                domain_id=candidate.stored_document.domain_id,
+                classification_rank=candidate.stored_document.classification_rank,
+            )
         )
         for chunk, representation, vector in zip(
             chunks, representations, vectors, strict=True

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from importlib.resources import files as resource_files
+from pathlib import Path
 from typing import Any, cast
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -13,10 +15,29 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from atlasrag.config.fingerprint import pipeline_fingerprint, runtime_fingerprint
 from atlasrag.config.models import RuntimeConfig
-from atlasrag.domain.errors import AtlasRAGError, RuntimeShutdownFailedError
+from atlasrag.domain.errors import (
+    AtlasRAGError,
+    ConfigurationError,
+    RuntimeShutdownFailedError,
+)
+from atlasrag.domain.mcp import (
+    DocumentVersionConstraints,
+    PrincipalContext,
+    SearchDomainDocsRequest,
+    SearchDomainDocsResponse,
+)
+from atlasrag.mcp.auth import PrincipalResolver
+from atlasrag.mcp.cache import RedisMcpEvidenceCache
+from atlasrag.mcp.config import McpConfig
+from atlasrag.mcp.revalidation import CanonicalAclRevalidator
+from atlasrag.mcp.server import create_mcp_asgi_app
+from atlasrag.mcp.service import McpSearchDomainDocsService
+from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
 from atlasrag.runtime.composition import ApplicationComposition
 from atlasrag.runtime.coordinator import ApplicationCoordinator
 from atlasrag.server.auth import (
@@ -111,10 +132,12 @@ class _LocalSecurityMiddleware:
         *,
         allowed_hosts: frozenset[str],
         allowed_origins: frozenset[str],
+        mcp_path: str | None = None,
     ) -> None:
         self._app = app
         self._allowed_hosts = allowed_hosts
         self._allowed_origins = allowed_origins
+        self._mcp_path = mcp_path
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -126,12 +149,13 @@ class _LocalSecurityMiddleware:
         }
         try:
             validate_host_header(headers.get("host"), self._allowed_hosts)
-            validate_origin_and_referer(
-                method=str(scope.get("method", "GET")),
-                origin=headers.get("origin"),
-                referer=headers.get("referer"),
-                allowed_origins=self._allowed_origins,
-            )
+            if scope["path"] != self._mcp_path:
+                validate_origin_and_referer(
+                    method=str(scope.get("method", "GET")),
+                    origin=headers.get("origin"),
+                    referer=headers.get("referer"),
+                    allowed_origins=self._allowed_origins,
+                )
         except ServerHttpError as error:
             status, payload = translate_exception(error)
             response = _json_error_response(status, payload)
@@ -433,6 +457,45 @@ def require_knowledge_client(request: Request) -> ClientKind:
     )
 
 
+def _enterprise_evidence(
+    owner: ApplicationCoordinator, runtime: RuntimeConfig, config: McpConfig
+) -> McpSearchDomainDocsService:
+    access = owner.local_evidence
+    if (
+        access is None
+        or runtime.part_i.milvus_schema_version != MILVUS_SCHEMA_VERSION_V2_ACL
+    ):
+        raise ConfigurationError
+    versions: dict[tuple[str, str], str] = {}
+    if config.publication_manifest_path:
+        try:
+            data = json.loads(Path(config.publication_manifest_path).read_bytes())
+        except (OSError, ValueError, RecursionError):
+            raise ConfigurationError from None
+        if not isinstance(data, dict) or not isinstance(data.get("documents"), list):
+            raise ConfigurationError
+        for record in data["documents"]:
+            entry = DocumentVersionConstraints.model_validate(record)
+            if (
+                not entry.document_id
+                or not entry.revision_id
+                or not entry.document_version
+            ):
+                raise ConfigurationError
+            key = (entry.document_id, entry.revision_id)
+            if key in versions:
+                raise ConfigurationError
+            versions[key] = entry.document_version
+    return McpSearchDomainDocsService(
+        config=config,
+        revalidator=CanonicalAclRevalidator(access.uow_factory, versions),
+        local=access.services,
+        cache=RedisMcpEvidenceCache(access.redis),
+        pipeline_fp=pipeline_fingerprint(runtime),
+        retrieval_semantics_fp=runtime_fingerprint(runtime),
+    )
+
+
 def create_app(
     *,
     runtime_config: RuntimeConfig,
@@ -442,6 +505,9 @@ def create_app(
     control_token_provider: Callable[[], str | None] | None = None,
     event_bus: InvocationEventBus | None = None,
     shutdown_owner: ShutdownOwner | None = None,
+    mcp_config: McpConfig | None = None,
+    mcp_service: McpSearchDomainDocsService | None = None,
+    mcp_resolver: PrincipalResolver | None = None,
 ) -> FastAPI:
     """Create the thin FastAPI application wrapping one ApplicationCoordinator."""
 
@@ -483,6 +549,10 @@ def create_app(
         app.state.sessions = sessions
         app.state.server_service = service
         try:
+            if mcp_config and mcp_config.enabled:
+                app.state.mcp_service = mcp_service or _enterprise_evidence(
+                    active_coordinator, runtime_config, mcp_config
+                )
             yield
         finally:
             if owns_shutdown and active_coordinator is not None:
@@ -516,7 +586,40 @@ def create_app(
         _LocalSecurityMiddleware,
         allowed_hosts=allowed_hosts,
         allowed_origins=allowed_origins,
+        mcp_path=mcp_config.mount_path if mcp_config and mcp_config.enabled else None,
     )
+    if mcp_config and mcp_config.enabled:
+        if mcp_service is not None and (
+            not isinstance(mcp_service, McpSearchDomainDocsService)
+            or mcp_service.directory_demo
+        ):
+            raise ValueError("Shared MCP mount requires an enterprise evidence service")
+
+        @asynccontextmanager
+        async def shared_lease() -> AsyncIterator[bool]:
+            owner: ApplicationCoordinator = app.state.coordinator
+            async with owner.local_evidence_lease() as trusted:
+                yield trusted
+
+        class HostedEvidence:
+            async def search_domain_docs(
+                self,
+                *,
+                principal: PrincipalContext,
+                request: SearchDomainDocsRequest,
+                publication: AsyncExitStack | None = None,
+            ) -> SearchDomainDocsResponse:
+                service: McpSearchDomainDocsService = app.state.mcp_service
+                return await service.search_domain_docs(
+                    principal=principal, request=request, publication=publication
+                )
+
+        endpoint = create_mcp_asgi_app(
+            mcp_config, HostedEvidence(), lease=shared_lease, resolver=mcp_resolver
+        )
+        app.router.routes.append(
+            Route(mcp_config.mount_path, endpoint=endpoint, name="mcp")
+        )
 
     @app.exception_handler(ServerHttpError)
     async def handle_server_http_error(

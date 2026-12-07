@@ -37,6 +37,7 @@ from atlasrag.providers.index.projection import (
 )
 from atlasrag.providers.index.schema import (
     COLLECTION_NAME,
+    MILVUS_SCHEMA_VERSION_V2_ACL,
     build_collection_schema,
     build_index_params,
     collection_schema_mismatches,
@@ -367,7 +368,9 @@ def _validate_identity_page(
     return tuple(identities)
 
 
-def _record_payload(record: MilvusChunkRecord) -> dict[str, object]:
+def _record_payload(
+    record: MilvusChunkRecord, schema_version: str = MILVUS_SCHEMA_VERSION_V2_ACL
+) -> dict[str, object]:
     serialized = record.model_dump(mode="json")
     metadata = serialized["structured_metadata"]
     if not isinstance(metadata, dict):
@@ -384,6 +387,14 @@ def _record_payload(record: MilvusChunkRecord) -> dict[str, object]:
         "sparse_text": record.sparse_text,
         "dense_vector": list(record.dense_vector),
         "structured_metadata": metadata,
+        **(
+            {
+                "domain_id": record.domain_id,
+                "classification_rank": record.classification_rank,
+            }
+            if schema_version == MILVUS_SCHEMA_VERSION_V2_ACL
+            else {}
+        ),
     }
 
 
@@ -396,6 +407,7 @@ class MilvusIndexProvider:
         *,
         embedding_dimension: int,
         analyzer: str = "standard",
+        schema_version: str = MILVUS_SCHEMA_VERSION_V2_ACL,
         collection_name: str = COLLECTION_NAME,
         timeout_seconds: float = 30.0,
     ) -> None:
@@ -404,10 +416,18 @@ class MilvusIndexProvider:
         self._timeout_seconds = _validate_timeout(timeout_seconds)
         self._embedding_dimension = embedding_dimension
         self._analyzer = analyzer
+        self._schema_version = schema_version
+        self._projection_fields = [
+            f
+            for f in PROJECTION_FIELDS
+            if schema_version == MILVUS_SCHEMA_VERSION_V2_ACL
+            or f not in {"domain_id", "classification_rank"}
+        ]
         # Build eagerly so all local configuration errors precede SDK calls.
         self._schema = build_collection_schema(
             embedding_dimension,
             analyzer=analyzer,
+            schema_version=schema_version,
         )
         self._index_params = build_index_params()
 
@@ -476,6 +496,7 @@ class MilvusIndexProvider:
             collection_description,
             embedding_dimension=self._embedding_dimension,
             analyzer=self._analyzer,
+            schema_version=self._schema_version,
             collection_name=self._collection_name,
         )
         index_mismatches = index_schema_mismatches(index_descriptions)
@@ -503,7 +524,9 @@ class MilvusIndexProvider:
             revision_id=revision_id,
             embedding_dimension=self._embedding_dimension,
         )
-        payloads = [_record_payload(record) for record in validated]
+        payloads = [
+            _record_payload(record, self._schema_version) for record in validated
+        ]
         expected_ids = tuple(record.chunk_id for record in validated)
         expression = _revision_filter(document_id, revision_id)
 
@@ -572,7 +595,9 @@ class MilvusIndexProvider:
             revision_id=revision_id,
             embedding_dimension=self._embedding_dimension,
         )
-        payloads = [_record_payload(record) for record in validated]
+        payloads = [
+            _record_payload(record, self._schema_version) for record in validated
+        ]
         if not payloads:
             return
         # This boundary intentionally differs from the Stage 2 generic runner:
@@ -668,7 +693,7 @@ class MilvusIndexProvider:
                 self._client.query_iterator,
                 collection_name=self._collection_name,
                 filter=filter_expression,
-                output_fields=list(PROJECTION_FIELDS),
+                output_fields=self._projection_fields,
                 batch_size=batch_size,
                 limit=-1,
                 consistency_level="Strong",

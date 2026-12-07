@@ -153,6 +153,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_shared_client_flags(serve_parser, include_server_url=False)
 
+    mcp_parser = subparsers.add_parser(
+        "mcp-serve", help="Serve the loopback directory MCP demonstration"
+    )
+    mcp_parser.add_argument("--host", default="127.0.0.1")
+    mcp_parser.add_argument("--port", type=int, default=8102)
+    mcp_parser.add_argument("--knowledge-dir", type=Path)
+    mcp_parser.add_argument("--manifest", type=Path)
+    mcp_parser.add_argument("--mcp-config", type=Path)
+
     ask_parser = subparsers.add_parser(
         "ask", help="Execute a grounded RAG query against the running server."
     )
@@ -241,6 +250,10 @@ def build_parser() -> argparse.ArgumentParser:
             default=1.0,
             help="Polling interval in seconds while waiting (default: 1.0)",
         )
+        if cmd_name == "sync":
+            op_parser.add_argument("--knowledge-dir", type=Path)
+            op_parser.add_argument("--domain")
+            op_parser.add_argument("--trace-id")
         _add_shared_client_flags(op_parser)
 
     stop_parser = subparsers.add_parser(
@@ -546,7 +559,10 @@ def _client_signal_handlers() -> Iterator[None]:
 
 
 def _cmd_serve(args: argparse.Namespace, *, environ: Mapping[str, str]) -> int:
+    from atlasrag.mcp.config import load_mcp_config
+
     try:
+        mcp_config = load_mcp_config(environ=environ)
         runtime_config = load_runtime_config(environ=environ, config_file=args.config)
         base_server_config = load_server_config(
             environ=environ, config_file=args.server_config
@@ -578,6 +594,7 @@ def _cmd_serve(args: argparse.Namespace, *, environ: Mapping[str, str]) -> int:
     from atlasrag.server.launcher import ServerLauncher
 
     launcher = ServerLauncher(
+        mcp_config=mcp_config,
         runtime_config=runtime_config,
         server_config=server_config,
         log_level="warning" if args.json else None,
@@ -1404,6 +1421,22 @@ def main(
         parser.print_help()
         return EXIT_USAGE_OR_CONFIG_ERROR
     try:
+        if args.command == "mcp-serve":
+            from atlasrag.mcp.config import load_mcp_config
+            from atlasrag.server.launcher import serve_directory_mcp
+
+            try:
+                config = load_mcp_config(environ=env, config_file=args.mcp_config)
+                root = args.knowledge_dir or Path(
+                    env.get("ATLASRAG_KNOWLEDGE_DIR", ".")
+                )
+                return serve_directory_mcp(
+                    args.host, args.port, root, args.manifest, config
+                )
+            except (ConfigurationError, OSError, ValueError):
+                raise _CliUsageOrConfigError(
+                    "Invalid MCP server configuration."
+                ) from None
         if args.command == "serve":
             return _cmd_serve(args, environ=env)
 
@@ -1415,6 +1448,26 @@ def main(
             if args.command == "status":
                 return _cmd_status(args, environ=env)
             if args.command == "sync":
+                if any(
+                    value is not None
+                    for value in (args.knowledge_dir, args.domain, args.trace_id)
+                ):
+                    from atlasrag.mcp.directory_files import sync_receipt
+
+                    if not all((args.knowledge_dir, args.domain, args.trace_id)):
+                        raise _CliUsageOrConfigError(
+                            "Directory sync requires --knowledge-dir, --domain and --trace-id."
+                        )
+                    try:
+                        receipt = sync_receipt(
+                            args.knowledge_dir, args.domain, args.trace_id
+                        )
+                    except (OSError, ValueError):
+                        raise _CliUsageOrConfigError(
+                            "Invalid directory sync request."
+                        ) from None
+                    print(receipt)
+                    return EXIT_OK
                 return _cmd_maintenance(args, kind="sync", environ=env)
             if args.command == "recover":
                 return _cmd_maintenance(args, kind="recover", environ=env)

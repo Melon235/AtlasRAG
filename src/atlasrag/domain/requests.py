@@ -2,21 +2,29 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BeforeValidator, StrictStr, field_validator
+from pydantic import BeforeValidator, StrictStr, field_validator, model_validator
 
 from atlasrag._canonical import validate_unicode_scalar_text
 from atlasrag.domain.base import (
     FrozenModel,
+    validate_domain_id,
     validate_ordered_collection_input,
     validate_string_enum_input,
 )
-from atlasrag.domain.enums import RetrievalChunkType, SourceType
+from atlasrag.domain.enums import (
+    ClassificationLevel,
+    RetrievalChunkType,
+    SourceType,
+)
 
 _SourceTypeInput = Annotated[SourceType, BeforeValidator(validate_string_enum_input)]
 _RetrievalChunkTypeInput = Annotated[
     RetrievalChunkType, BeforeValidator(validate_string_enum_input)
+]
+_ClassificationLevelInput = Annotated[
+    ClassificationLevel, BeforeValidator(validate_string_enum_input)
 ]
 
 
@@ -112,8 +120,36 @@ class ResolvedRetrievalScope(FrozenModel):
         tuple[_RetrievalChunkTypeInput, ...],
         BeforeValidator(validate_ordered_collection_input),
     ]
+    authorized_domains: (
+        Annotated[
+            tuple[StrictStr, ...],
+            BeforeValidator(validate_ordered_collection_input),
+        ]
+        | None
+    ) = None
+    classification_ceiling: _ClassificationLevelInput | None = None
 
     _nonblank_optional_strings = field_validator("file_name", "sheet_name")(
         _validate_optional_nonblank
     )
     _nonempty_unique_chunk_types = field_validator("chunk_types")(_validate_chunk_types)
+
+    @field_validator("authorized_domains")
+    @classmethod
+    def _validate_authorized_domains(
+        cls, value: tuple[str, ...] | None
+    ) -> tuple[str, ...] | None:
+        if value is None:
+            return None
+        normalized = tuple(sorted({validate_domain_id(item) for item in value}))
+        if not normalized:
+            raise ValueError("authorized_domains must not be empty when provided")
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_acl_pair(self) -> Self:
+        if (self.authorized_domains is None) != (self.classification_ceiling is None):
+            raise ValueError(
+                "authorized_domains and classification_ceiling must both be set or both be None"
+            )
+        return self

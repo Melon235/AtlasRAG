@@ -1,5 +1,7 @@
 """Explicit mappings from canonical representations to transient derived rows."""
 
+from atlasrag.domain.base import DEFAULT_RESTRICTED_DOMAIN
+from atlasrag.domain.enums import DEFAULT_CLASSIFICATION_RANK
 from atlasrag.domain.errors import InvariantViolationError
 from atlasrag.domain.indexing.models import RetrievalRecord, RetrievalRepresentation
 from atlasrag.domain.ingestion.chunks import ChunkRecord
@@ -12,6 +14,10 @@ def build_expected_projection(
     document: DocumentContainer,
     chunk: ChunkRecord,
     representation: RetrievalRepresentation,
+    *,
+    domain_id: str = DEFAULT_RESTRICTED_DOMAIN,
+    classification_rank: int = DEFAULT_CLASSIFICATION_RANK,
+    include_acl: bool = True,
 ) -> MilvusRevisionProjection:
     """Derive scalar verification authority without embeddings or placeholder vectors."""
     if (document.document_id, document.revision_id) != (
@@ -34,6 +40,10 @@ def build_expected_projection(
         content=representation.dense_text,
         sparse_text=representation.sparse_text,
         structured_metadata=representation.structured_metadata.model_dump(mode="json"),
+        domain_id=domain_id if include_acl else DEFAULT_RESTRICTED_DOMAIN,
+        classification_rank=classification_rank
+        if include_acl
+        else DEFAULT_CLASSIFICATION_RANK,
     )
 
 
@@ -42,6 +52,9 @@ def build_retrieval_record(
     chunk: ChunkRecord,
     representation: RetrievalRepresentation,
     dense_vector: tuple[float, ...],
+    *,
+    domain_id: str = DEFAULT_RESTRICTED_DOMAIN,
+    classification_rank: int = DEFAULT_CLASSIFICATION_RANK,
 ) -> RetrievalRecord:
     """Attach canonical source/Parent identities to one already validated vector."""
     if (document.document_id, document.revision_id) != (
@@ -65,6 +78,8 @@ def build_retrieval_record(
         sparse_text=representation.sparse_text,
         dense_vector=dense_vector,
         structured_metadata=representation.structured_metadata,
+        domain_id=domain_id,
+        classification_rank=classification_rank,
     )
 
 
@@ -83,4 +98,6 @@ def map_retrieval_record_to_milvus(record: RetrievalRecord) -> MilvusChunkRecord
         sparse_text=validated.sparse_text,
         dense_vector=validated.dense_vector,
         structured_metadata=validated.structured_metadata.model_dump(mode="json"),
+        domain_id=validated.domain_id,
+        classification_rank=validated.classification_rank,
     )
