@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 355" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, Noto Sans CJK SC, PingFang SC, sans-serif">
+<title id="title">文档构建与索引发布</title><desc id="desc">保存规范证据，并按修订构建检索索引。</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1l6 3-6 3" fill="none" stroke="#92afd2" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0.5" y="0.5" width="1055" height="354" rx="15" fill="#0b111c" stroke="#27364a"/>
+<rect x="27" y="28" width="4" height="44" rx="2" fill="#78dcc5" stroke="none"/>
+<text x="43" y="47" font-size="25" fill="#e6edf7" font-weight="660">文档构建与索引发布</text>
+<text x="43" y="71" font-size="15" fill="#a7b6cc" font-weight="500">保存规范证据，并按修订构建检索索引。</text>
+<rect x="27" y="93" width="1002" height="134" rx="10" fill="#111a29" stroke="#27364a"/>
+<text x="41" y="116" font-size="15" fill="#a7b6cc" font-weight="650">知识构建</text>
+<rect x="47" y="125" width="176" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="58" y="147" font-size="16" fill="#e6edf7" font-weight="640">解析源文件</text>
+<text x="58" y="164" font-size="12" fill="#a7b6cc" font-weight="500">MinerU、Docling 与原生解析</text>
+<rect x="258" y="125" width="186" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="269" y="147" font-size="16" fill="#78dcc5" font-weight="640">规范化元素</text>
+<text x="269" y="164" font-size="12" fill="#a7b6cc" font-weight="500">正文、标题与表格</text>
+<rect x="469" y="125" width="207" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="480" y="147" font-size="16" fill="#78dcc5" font-weight="640">按结构分块</text>
+<text x="480" y="164" font-size="12" fill="#a7b6cc" font-weight="500">父子文本块与表格切片</text>
+<rect x="711" y="125" width="297" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="722" y="147" font-size="16" fill="#e6edf7" font-weight="640">生成检索表征</text>
+<text x="722" y="164" font-size="12" fill="#a7b6cc" font-weight="500">子文本与表格的稠密、稀疏表征</text>
+<path d="M 223 150 H 258" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 444 150 H 469" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 676 150 H 711" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="47" y="335" font-size="14" fill="#a7b6cc" font-weight="500">表格检索文本补入章节路径，规范证据保留原始位置。</text>
+<rect x="83" y="255" width="223" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="94" y="277" font-size="16" fill="#e6edf7" font-weight="640">PostgreSQL 暂存</text>
+<text x="94" y="294" font-size="12" fill="#a7b6cc" font-weight="500">规范块与修订</text>
+<rect x="417" y="255" width="223" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="428" y="277" font-size="16" fill="#78dcc5" font-weight="640">核验后发布</text>
+<text x="428" y="294" font-size="12" fill="#a7b6cc" font-weight="500">检查标识与修订状态</text>
+<rect x="752" y="255" width="223" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="763" y="277" font-size="16" fill="#e6edf7" font-weight="640">Milvus 暂存</text>
+<text x="763" y="294" font-size="12" fill="#a7b6cc" font-weight="500">稠密 HNSW 与稀疏 BM25</text>
+<path d="M 573 175 V 192 H 337 V 280 H 306" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 866 175 V 255" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 306 295 H 417" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 752 295 H 640" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+</svg>

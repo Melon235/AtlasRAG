@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 568" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, Noto Sans CJK SC, PingFang SC, sans-serif">
+<title id="title">证据驱动的问答流程</title><desc id="desc">一次构造查询，按证据充分性选择本地补检、外网证据或生成回答。</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1l6 3-6 3" fill="none" stroke="#92afd2" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0.5" y="0.5" width="1055" height="567" rx="15" fill="#0b111c" stroke="#27364a"/>
+<rect x="27" y="28" width="4" height="44" rx="2" fill="#78dcc5" stroke="none"/>
+<text x="43" y="47" font-size="25" fill="#e6edf7" font-weight="660">证据驱动的问答流程</text>
+<text x="43" y="71" font-size="15" fill="#a7b6cc" font-weight="500">一次构造查询，按证据充分性选择本地补检、外网证据或生成回答。</text>
+<rect x="45" y="102" width="139" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="56" y="124" font-size="16" fill="#e6edf7" font-weight="640">精确会话缓存</text>
+<text x="56" y="141" font-size="12" fill="#a7b6cc" font-weight="500">校验读取栅栏</text>
+<rect x="215" y="102" width="170" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="226" y="124" font-size="16" fill="#e6edf7" font-weight="640">构造查询</text>
+<text x="226" y="141" font-size="12" fill="#a7b6cc" font-weight="500">托管 DeepSeek</text>
+<rect x="416" y="102" width="181" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="427" y="124" font-size="16" fill="#e6edf7" font-weight="640">本地混合检索</text>
+<text x="427" y="141" font-size="12" fill="#a7b6cc" font-weight="500">稠密检索、BM25 与 RRF</text>
+<rect x="628" y="102" width="181" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="639" y="124" font-size="16" fill="#78dcc5" font-weight="640">展开证据</text>
+<text x="639" y="141" font-size="12" fill="#a7b6cc" font-weight="500">BGE 重排与父块回读</text>
+<rect x="840" y="102" width="170" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="851" y="124" font-size="16" fill="#78dcc5" font-weight="640">充分性判定</text>
+<text x="851" y="141" font-size="12" fill="#a7b6cc" font-weight="500">确定性规则</text>
+<path d="M 184 128 H 215" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 385 128 H 416" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 597 128 H 628" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 809 128 H 840" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="216" y="94" font-size="12" fill="#a7b6cc" font-weight="650">未命中或绕过</text>
+<rect x="416" y="232" width="181" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="427" y="254" font-size="16" fill="#e6edf7" font-weight="640">准备补检</text>
+<text x="427" y="271" font-size="12" fill="#a7b6cc" font-weight="500">复用查询，最多一次</text>
+<rect x="840" y="232" width="170" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="851" y="254" font-size="16" fill="#78dcc5" font-weight="640">选择路径</text>
+<text x="851" y="271" font-size="12" fill="#a7b6cc" font-weight="500">按证据充分性</text>
+<path d="M 925 152 V 232" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 840 257 H 597" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="633" y="248" font-size="13" fill="#a7b6cc" font-weight="550">本地补检</text>
+<path d="M 507 232 V 152" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="840" y="353" width="170" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="851" y="375" font-size="16" fill="#e6edf7" font-weight="640">可选外网检索</text>
+<text x="851" y="392" font-size="12" fill="#a7b6cc" font-weight="500">搜索、抓取与清洗</text>
+<path d="M 925 282 V 353" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="937" y="324" font-size="13" fill="#a7b6cc" font-weight="550">外网</text>
+<rect x="614" y="353" width="185" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="625" y="375" font-size="16" fill="#e6edf7" font-weight="640">组装回答输入</text>
+<text x="625" y="392" font-size="12" fill="#a7b6cc" font-weight="500">本地与可用外网证据</text>
+<path d="M 840 378 H 799" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 840 271 H 707 V 353" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="721" y="311" font-size="13" fill="#a7b6cc" font-weight="550">回答</text>
+<rect x="322" y="352" width="203" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="333" y="374" font-size="16" fill="#78dcc5" font-weight="640">生成与审阅</text>
+<text x="333" y="391" font-size="12" fill="#a7b6cc" font-weight="500">DeepSeek 与引用解析</text>
+<rect x="322" y="444" width="203" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="333" y="466" font-size="16" fill="#e6edf7" font-weight="640">安全退出</text>
+<text x="333" y="483" font-size="12" fill="#a7b6cc" font-weight="500">缺少可用证据</text>
+<path d="M 614 378 H 525" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="535" y="365" font-size="13" fill="#a7b6cc" font-weight="550">有证据</text>
+<path d="M 707 403 V 469 H 525" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="545" y="460" font-size="13" fill="#a7b6cc" font-weight="550">无证据</text>
+<rect x="45" y="352" width="170" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="56" y="374" font-size="16" fill="#e6edf7" font-weight="640">整理结果</text>
+<text x="56" y="391" font-size="12" fill="#a7b6cc" font-weight="500">检查缓存写入条件</text>
+<path d="M 322 378 H 215" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 322 469 H 253 V 394 H 215" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="45" y="478" width="170" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="56" y="500" font-size="16" fill="#78dcc5" font-weight="640">返回响应</text>
+<text x="56" y="517" font-size="12" fill="#a7b6cc" font-weight="500">SSE 最终事件</text>
+<path d="M 129 402 V 478" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 45 128 H 27 V 503 H 45" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="43" y="205" font-size="13" fill="#a7b6cc" font-weight="550">命中时直接返回已审阅回答</text>
+<text x="45" y="549" font-size="14" fill="#a7b6cc" font-weight="500">通过写入栅栏检查后，符合条件的本地结果可写入精确会话缓存。</text>
+</svg>

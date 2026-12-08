@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 380" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, Noto Sans CJK SC, PingFang SC, sans-serif">
+<title id="title">修订发布与缓存一致性</title><desc id="desc">发布修订和复用会话缓存都以当前知识状态为准。</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1l6 3-6 3" fill="none" stroke="#92afd2" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0.5" y="0.5" width="1055" height="379" rx="15" fill="#0b111c" stroke="#27364a"/>
+<rect x="27" y="28" width="4" height="44" rx="2" fill="#78dcc5" stroke="none"/>
+<text x="43" y="47" font-size="25" fill="#e6edf7" font-weight="660">修订发布与缓存一致性</text>
+<text x="43" y="71" font-size="15" fill="#a7b6cc" font-weight="500">发布修订和复用会话缓存都以当前知识状态为准。</text>
+<rect x="27" y="98" width="1002" height="112" rx="10" fill="#111a29" stroke="#27364a"/>
+<text x="41" y="121" font-size="15" fill="#a7b6cc" font-weight="650">知识发布</text>
+<rect x="46" y="138" width="209" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="57" y="160" font-size="16" fill="#e6edf7" font-weight="640">暂存修订</text>
+<text x="57" y="177" font-size="12" fill="#a7b6cc" font-weight="500">规范记录与指纹</text>
+<rect x="297" y="138" width="209" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="308" y="160" font-size="16" fill="#e6edf7" font-weight="640">构建派生索引</text>
+<text x="308" y="177" font-size="12" fill="#a7b6cc" font-weight="500">暂存稠密与稀疏数据</text>
+<rect x="548" y="138" width="209" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="559" y="160" font-size="16" fill="#78dcc5" font-weight="640">核对完整集合</text>
+<text x="559" y="177" font-size="12" fill="#a7b6cc" font-weight="500">比对块标识</text>
+<rect x="799" y="138" width="209" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="810" y="160" font-size="16" fill="#78dcc5" font-weight="640">发布修订</text>
+<text x="810" y="177" font-size="12" fill="#a7b6cc" font-weight="500">更新当前版本指针</text>
+<path d="M 255 163 H 297" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 506 163 H 548" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 757 163 H 799" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="27" y="226" width="1002" height="125" rx="10" fill="#111a29" stroke="#27364a"/>
+<text x="41" y="249" font-size="15" fill="#a7b6cc" font-weight="650">缓存与新鲜度</text>
+<rect x="46" y="277" width="209" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="57" y="299" font-size="16" fill="#e6edf7" font-weight="640">修订上下文</text>
+<text x="57" y="316" font-size="12" fill="#a7b6cc" font-weight="500">Redis 父文本上下文</text>
+<rect x="297" y="277" width="209" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="308" y="299" font-size="16" fill="#e6edf7" font-weight="640">精确会话键</text>
+<text x="308" y="316" font-size="12" fill="#a7b6cc" font-weight="500">会话、运行时与请求</text>
+<rect x="548" y="277" width="209" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="559" y="299" font-size="16" fill="#78dcc5" font-weight="640">新鲜度校验</text>
+<text x="559" y="316" font-size="12" fill="#a7b6cc" font-weight="500">读写栅栏与失效处理</text>
+<rect x="799" y="277" width="209" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="810" y="299" font-size="16" fill="#e6edf7" font-weight="640">复用或重新计算</text>
+<text x="810" y="316" font-size="12" fill="#a7b6cc" font-weight="500">命中时返回已审阅回答</text>
+<path d="M 506 302 H 548" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 757 302 H 799" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 904 188 V 217 H 653 V 277" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 548 288 H 525 V 266 H 150 V 277" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" stroke-dasharray="5 5" marker-end="url(#arrow)"/>
+</svg>

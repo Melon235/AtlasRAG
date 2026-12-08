@@ -1,24 +1,8 @@
 flowchart TB
-  subgraph app[Application]
-    WB[Knowledge Workbench]
-    CLI[CLI]
-    API[FastAPI]
+  subgraph shared["Shared Runtime Mode · single owner and coordinator"]
+    WB["Knowledge Workbench / CLI"] --> QA["Session cache or RAG orchestration"] --> Answer["Reviewed answer and citations"]
+    MCP["Enterprise MCP Service · stage/13-enterprise-mcp"] --> Auth["Verified JWT and document ACL"] --> Local["Scoped local retrieval and revalidation"] --> Evidence["Structured evidence and canonical provenance"]
+    Build["Parse and publish current revisions"] --> PG["PostgreSQL · canonical"] & MV["Milvus · dense / BM25"]
+    QA -.- Resources["Local Qwen3 / BGE · PostgreSQL / Milvus / Redis"]
+    Local -.- Resources
   end
-  subgraph runtime[Unified Runtime / Application Coordinator and Resource Governance]
-    subgraph construction[Knowledge Construction]
-      direction LR
-      sources[PDF / Office / MD / TXT] --> parse[MinerU / Docling / native parsers] --> canonical[Canonical parent / child / table] --> represent[Qwen3 / table context] --> publish[Publish revision / verify derived index]
-    end
-    subgraph query[Retrieval and Answer]
-      direction LR
-      cache[Exact Redis session cache] --> hybrid[Dense / BM25 / RRF] --> rank[BGE rerank] --> evidence[Canonical evidence / corrective routing] --> generate[DeepSeek generation and review] --> answer[Reviewed response / answer and citations]
-      cache -->|HIT · return directly| answer
-    end
-  end
-  subgraph data[Data plane]
-     PG[PostgreSQL / authoritative]
-     MV[Milvus / derived retrieval index]
-     RD[Redis / context and exact cache]
-  end
-  app --> runtime
-  runtime -.- data

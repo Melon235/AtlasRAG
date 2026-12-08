@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 824 304" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, Noto Sans CJK SC, PingFang SC, sans-serif">
+<title id="title">精确会话缓存的端到端耗时</title><desc id="desc">每个会话各取一组 SSE 观测 · 毫秒 · 对数坐标</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1l6 3-6 3" fill="none" stroke="#92afd2" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0.5" y="0.5" width="823" height="303" rx="15" fill="#0b111c" stroke="#27364a"/>
+<rect x="27" y="28" width="4" height="44" rx="2" fill="#78dcc5" stroke="none"/>
+<text x="43" y="47" font-size="25" fill="#e6edf7" font-weight="660">精确会话缓存的端到端耗时</text>
+<text x="43" y="71" font-size="15" fill="#a7b6cc" font-weight="500">每个会话各取一组 SSE 观测 · 毫秒 · 对数坐标</text>
+<path d="M 205 97 V 269" fill="none" stroke="#27364a" stroke-width="1.65" stroke-linejoin="round"/>
+<text x="197" y="291" font-size="13" fill="#a7b6cc" font-weight="500">1</text>
+<path d="M 330.75 97 V 269" fill="none" stroke="#27364a" stroke-width="1.65" stroke-linejoin="round"/>
+<text x="322.75" y="291" font-size="13" fill="#a7b6cc" font-weight="500">10</text>
+<path d="M 456.5 97 V 269" fill="none" stroke="#27364a" stroke-width="1.65" stroke-linejoin="round"/>
+<text x="448.5" y="291" font-size="13" fill="#a7b6cc" font-weight="500">100</text>
+<path d="M 582.25 97 V 269" fill="none" stroke="#27364a" stroke-width="1.65" stroke-linejoin="round"/>
+<text x="574.25" y="291" font-size="13" fill="#a7b6cc" font-weight="500">1,000</text>
+<path d="M 708 97 V 269" fill="none" stroke="#27364a" stroke-width="1.65" stroke-linejoin="round"/>
+<text x="700" y="291" font-size="13" fill="#a7b6cc" font-weight="500">10,000</text>
+<text x="32" y="122" font-size="15" fill="#a7b6cc" font-weight="550">会话 A · 未命中</text>
+<rect x="205" y="105" width="431.74946695653375" height="23" rx="3" fill="#6294d0" stroke="none"/>
+<text x="646.7494669565338" y="122" font-size="15" fill="#e6edf7" font-weight="650">2712.66 ms</text>
+<text x="32" y="161" font-size="15" fill="#a7b6cc" font-weight="550">会话 A · 命中</text>
+<rect x="205" y="144" width="88.65475088616701" height="23" rx="3" fill="#78dcc5" stroke="none"/>
+<text x="303.654750886167" y="161" font-size="15" fill="#e6edf7" font-weight="650">5.07 ms</text>
+<text x="32" y="200" font-size="15" fill="#a7b6cc" font-weight="550">会话 B · 未命中</text>
+<rect x="205" y="183" width="395.1873364939016" height="23" rx="3" fill="#6294d0" stroke="none"/>
+<text x="610.1873364939016" y="200" font-size="15" fill="#e6edf7" font-weight="650">1388.81 ms</text>
+<text x="32" y="239" font-size="15" fill="#a7b6cc" font-weight="550">会话 B · 命中</text>
+<rect x="205" y="222" width="104.2849494335014" height="23" rx="3" fill="#78dcc5" stroke="none"/>
+<text x="319.2849494335014" y="239" font-size="15" fill="#e6edf7" font-weight="650">6.75 ms</text>
+</svg>

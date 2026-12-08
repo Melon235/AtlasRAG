@@ -1,91 +1,73 @@
-# AtlasRAG
-
-**面向复杂文档的证据驱动型知识检索与问答系统**
+# AtlasRAG 知识工作台
 
 简体中文 | [English](README.en.md)
 
-[![v1.0.0](https://img.shields.io/badge/version-v1.0.0-225a9e)](https://github.com/Melon235/AtlasRAG/releases/tag/v1.0.0)
-[![Python 3.11](https://img.shields.io/badge/Python-3.11-346796)](pyproject.toml)
-[![MIT License](https://img.shields.io/badge/license-MIT-267567)](LICENSE)
+AtlasRAG 把本地 PDF、Office 文档、Markdown 和文本构建成可检索的知识库。读者可以在工作台提问，再沿回答中的引用定位支撑结论的正文或表格。
 
-**从多格式文档到可追溯、可验证的知识问答。**
+## 功能总览
 
-![AtlasRAG 知识工作台中的已审阅回答、文档引用和检索轨迹](docs/assets/workbench/01-workbench-overview.png)
-
-*真实工作台和 SSE 接口，使用合成知识库与确定性提供方进行零付费截图。* [截图与采集说明](docs/workbench.md)
-
-## 项目概览
-
-AtlasRAG 把文档正文和结构化表格构建为可检索的知识库，为独立问题提供已审阅的回答，并给出引用所对应的原始文件与可用锚点。在 Web 工作台或 CLI 中，可选择检索范围并检查执行结果。Local-First 覆盖本地存储、索引、检索、重排、缓存和运行治理。常规未命中查询可使用配置的托管 DeepSeek 完成查询构造与回答生成。
-
-## 工程挑战与设计目标
-
-| 问题 | 设计目标 |
+| 入口 | 能做什么 |
 | --- | --- |
-| 多格式文档结构不同，表格行脱离章节后容易失去语义 | 保存规范证据与锚点，并为检索构造独立表征 |
-| 查到候选材料不一定足以回答问题 | 先判定证据充分性，再选择有限纠错或生成，并审阅输出 |
-| 文档更新、缓存复用和并发维护可能产生过期回答 | 以发布修订为权威，校验索引集合并隔离会话缓存 |
+| v1.0.0 工作台与命令行 | 按文件等条件提问，查看经审阅的回答、引用和检索轨迹。 |
+| 知识库维护 | 解析文档、发布通过校验的修订，并重建派生索引。 |
+| [企业级 MCP 扩展](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) | 通过独立分支维护的 HTTP 工具，读取权限范围内的结构化本地证据。 |
 
 ## 系统架构
 
-![AtlasRAG 应用、统一运行时、知识构建与问答管线](docs/assets/portfolio/architecture.svg)
+![系统架构](docs/assets/portfolio/architecture.zh-CN.svg)
 
-工作台、CLI 与 API 共享同一运行时。知识构建发布可验证的修订，查询侧按当前修订检索。符合条件的精确会话缓存命中直接返回已审阅回答。[架构详解与四张专题图](docs/assets/portfolio/README.md)
+嵌入与重排在本地运行。工作台常规缓存未命中时，可调用已配置的托管 DeepSeek 构造查询与生成回答。MCP 扩展的检索限于本地知识库。[架构与执行流程](docs/assets/portfolio/README.md)
 
-## 五项技术贡献
+## 六项技术贡献
 
-### 1. 复杂文档知识构建
+### 1. 按文档结构构建证据
 
-**问题。** PDF、Office 文档和纯文本的结构差异使统一切分容易丢失来源。
+规范元素进入父子文本块或表格切片。PostgreSQL 保存原文及可用锚点，Milvus 按修订索引子块和表格。 [实现源码](src/atlasrag/services/ingestion)
 
-**设计与实现。** PDF 经 MinerU 解析，可由 Docling 兜底，DOCX/XLSX 由 Docling 处理，Markdown/TXT 原生解析。规范元素进一步构建父子文本块和带原始锚点的 `TableSlice`。PostgreSQL 保存权威记录，Milvus 保存派生索引。
+### 2. 让表格行带上章节语境
 
-**证据与取舍。** 验证语料覆盖文本与表块，展示了上下文和表格锚点各自的引用边界。[构建与索引](docs/assets/portfolio/README.md#知识构建)
+同一列名可能出现在不同章节。构建表格检索文本时，系统在表格前加入章节路径，供稠密检索、BM25 和 BGE 重排使用。引用仍指向原始表格。 [实现源码](src/atlasrag/services/indexing/representation.py)
 
-### 2. 混合检索与表格上下文
+### 3. 用证据充分性决定下一步
 
-**问题。** 表格只保留列名和单元格时，重排模型可能无法关联查询中的主题。
+系统融合候选、重排并回读规范证据。证据有歧义时可复用原查询进行一次本地补检；可选外网分支独立路由。生成后的回答经过审阅和引用解析。 [实现源码](src/atlasrag/services/rag_core/routing.py)
 
-**设计与实现。** Qwen3 嵌入驱动 Milvus HNSW 稠密检索，与 BM25 稀疏检索经 RRF 融合，再由 BGE 交叉编码器重排。`representation-v2` 为检索表征加入章节路径。
+![用证据充分性决定下一步](docs/assets/portfolio/query-flow.zh-CN.svg)
 
-**证据与取舍。** 受控 CUDA BGE A/B 中，指定表格查询的相关性得分由 **0.218503** 提高至 **0.959762**，保留原判定阈值。[实验条件与对照](docs/experiments/EXPERIMENT_REPORT.zh-CN.md)
+### 4. 把缓存复用限定在有效修订内
 
-### 3. 证据驱动的 RAG 编排
+发布前核对索引块集合。父文本缓存按修订复用，回答缓存按会话、运行时和精确请求隔离，写入前检查栅栏，防止重建期间的旧结果进入缓存。 [实现源码](src/atlasrag/services/cache)
 
-**问题。** 排名靠前的片段仍可能信息不足或存在歧义。
+### 5. 让查询与维护共用一个运行时
 
-**设计与实现。** 构造查询后执行本地混合检索，回读规范父文本及表格证据，确定性判断充分性。可进行有限的补充检索。生成阶段根据证据组装输入，随后审阅回答并解析引用。
+工作台和 CLI 复用本地 Qwen3 与 BGE。协调器控制查询准入并在维护前排空活动任务；工作台通过 SSE 展示进度、引用和缓存状态。 [实现源码](src/atlasrag/runtime/composition.py)
 
-**证据与取舍。** 本地证据不足时路由受规则约束，详细设计记录可选 Web 证据分支和安全退出路径。[查询流程](docs/assets/portfolio/README.md#问答执行)
+### 6. 按调用方权限交付 MCP 证据
 
-### 4. 知识一致性与会话缓存
+扩展分支的 HTTP 工具 `search_domain_docs` 从已验证 JWT 确定调用方权限。共享运行时按授权修订过滤两路检索，并在交付缓存证据前复验权限与来源。独立目录模式使用清单、词法检索和进程内缓存。 [实现源码](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/src/atlasrag/mcp/service.py)
 
-**问题。** 索引重建和重复访问都必须遵循当前发布修订。
+![按调用方权限交付 MCP 证据](docs/assets/portfolio/mcp.zh-CN.svg)
 
-**设计与实现。** 修订管理、管线指纹与精确集合校验约束安全重建。Redis 分别负责父文本上下文和精确会话查询缓存。失效、写入栅栏和会话隔离限制可复用范围。
-
-**证据与取舍。** 两组 SSE 配对观测分别为 **2712.66 → 5.07 ms**（约 **535×**）与 **1388.81 → 6.75 ms**（约 **206×**）。两次 HIT 均为零 LLM 调用。[缓存观测](docs/assets/portfolio/session-cache.svg)
-
-### 5. 可靠运行时与知识工作台
-
-**问题。** 查询和维护若各自加载模型、操作索引，容易发生资源竞争和状态漂移。
-
-**设计与实现。** One RAG Engine, One Runtime Owner。`ApplicationComposition` 组装共享的本地 CUDA 模型，`ApplicationCoordinator` 结合 `RuntimeGate` 与 `ResourceGuard` 管理准入、维护和取消后的资源结算。FastAPI、CLI 与 SSE 提供统一入口。
-
-**证据与取舍。** 工作台展示真实进度、引用和缓存状态。浏览器验证覆盖查询取消、后续恢复与跨会话隔离。[运行时](docs/assets/portfolio/README.md#统一运行时) · [工作台图集](docs/workbench.md)
-
-## 选取的工程结果
+## 工作台与 RAG 工程结果
 
 | 测量 | 结果 | 对应范围 |
 | --- | --- | --- |
 | 表格上下文相关性 | 0.218503 → 0.959762 | 一个目标表格查询，受控 BGE A/B，重复 3 次 |
 | 精确会话缓存 | 535× / 206× | 两个独立会话各一组 MISS/HIT SSE 配对 |
-| DeepEval Faithfulness | 0.9917 | n=20 |
-| DeepEval Answer Relevancy | 0.9273 | n=20 |
+| DeepEval Faithfulness | 0.9917 | 20 个用例均完成 |
+| DeepEval Answer Relevancy | 0.9273 | 20 个用例均完成 |
 
-![表格上下文 A/B 相关性分数](docs/assets/portfolio/table-context.svg)
+![表格上下文 A/B 相关性分数](docs/assets/portfolio/table-context.zh-CN.svg)
 
-[缓存延迟图](docs/assets/portfolio/session-cache.svg) · [回答质量图](docs/assets/portfolio/answer-quality.svg) · [方法、样本、完整评测覆盖与限制](docs/experiments/EXPERIMENT_REPORT.zh-CN.md)
+[缓存延迟图](docs/assets/portfolio/session-cache.zh-CN.svg) · [回答质量图](docs/assets/portfolio/answer-quality.zh-CN.svg) · [方法、样本、完整评测覆盖与限制](docs/experiments/EXPERIMENT_REPORT.zh-CN.md)
+
+DeepEval 共完成计划中 100 个指标与用例组合的 43 个。表中两项均值各覆盖该指标的全部 20 个问题。
+
+## 工作台实景
+
+![AtlasRAG 知识工作台中的已审阅回答、文档引用和检索轨迹](docs/assets/workbench/01-workbench-overview.png)
+
+*真实工作台和 SSE 接口，使用合成知识库与确定性提供方进行零付费截图。* [截图与采集说明](docs/workbench.md)
 
 ## 快速开始
 
@@ -98,7 +80,7 @@ UV_NO_SYNC=1 make infra-wait migrate
 uv run --no-sync atlasrag serve --config /path/to/atlasrag-runtime.json
 # 在另一终端发布当前知识目录，再打开 http://127.0.0.1:8000/
 uv run --no-sync atlasrag sync
-uv run --no-sync atlasrag ask --stream "What does my knowledge base say about telemetry ports?"
+uv run --no-sync atlasrag ask --stream "知识库中如何描述遥测端口？"
 ```
 
 使用 DOCX/XLSX 或 PDF 时，在依赖安装中加入指南列出的解析依赖组。

@@ -71,7 +71,7 @@
 
 为在不破坏原有充分性阈值（`sufficient_rerank_score=0.5`, `ambiguous_rerank_score=0.2`）的前提下根治该问题，我们在真实 **`BAAI/bge-reranker-v2-m3`**（`953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e`, `cuda:0`, `float16`, 每个查询独立运行 `3` 次，观测 **`max_repeat_spread=0.0`**）上对比 4 种表格渲染变体与 9 组正/负对照：
 
-![CUDA BGE A/B Representation Experiment](../assets/experiments/bge_ab_representation_comparison.png)
+![目标表格的重排得分](../assets/portfolio/table-context.zh-CN.svg)
 
 ### 3.2 主消融结果（`Sub-1` `helios_table`）
 
@@ -100,7 +100,7 @@
 
 ## E4 & E5 · Redis 会话缓存隔离、Live Run 3 与 `7/7` 零付费实卡补充验收
 
-![Redis Session Cache and Pipeline Latency](../assets/experiments/redis_cache_and_latency_breakdown.png)
+![会话缓存配对耗时](../assets/portfolio/session-cache.zh-CN.svg)
 
 ### 4.1 端到端 Chrome Web UI 实测耗时与场景矩阵（`OD12-02` 语料）
 
@@ -125,7 +125,7 @@
 
 ## E6 · Token 成本核算与 RTX 3070 8GB 硬件资源足迹
 
-![Hardware Footprint and DeepEval Summary](../assets/experiments/resource_footprint_and_deepeval_summary.png)
+![已完成的回答质量指标](../assets/portfolio/answer-quality.zh-CN.svg)
 
 1. **Live Run 3 付费 Token 精确账本（`8/8` 结算完成，无悬空预扣）：**
    - `Sub-1`：`QUERY_REWRITE` `155` tok (`$0.000060900`) + `ANSWER` `489` tok (`$0.000202500`)

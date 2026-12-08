@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 535" role="img" aria-labelledby="t d" font-family="Microsoft YaHei, Noto Sans CJK SC, PingFang SC, sans-serif"><title id="t">企业级 MCP 知识服务</title><desc id="d">共享运行时模式 · stage/13-enterprise-mcp · 仅检索本地证据</desc>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1l6 3-6 3" fill="none" stroke="#92afd2"/></marker></defs>
+<rect width="1024" height="535" rx="14" fill="#0b111c"/>
+<text x="27" y="41" fill="#e6edf7" font-size="26" font-weight="650">企业级 MCP 知识服务</text>
+<text x="27" y="68" fill="#a7b6cc" font-size="15" font-weight="540">共享运行时模式 · stage/13-enterprise-mcp · 仅检索本地证据</text>
+<text x="27" y="109" fill="#78dcc5" font-size="13" font-weight="690">请求与授权</text>
+<rect x="27" y="121" width="290" height="59" rx="8" fill="#162237" stroke="#36506b"/>
+<text x="40" y="145" fill="#e6edf7" font-size="16" font-weight="540">调用方身份</text>
+<text x="40" y="166" fill="#a7b6cc" font-size="13" font-weight="540">校验 JWT 签名与声明</text>
+<rect x="367" y="121" width="290" height="59" rx="8" fill="#162237" stroke="#36506b"/>
+<text x="380" y="145" fill="#e6edf7" font-size="16" font-weight="540">有效权限范围</text>
+<text x="380" y="166" fill="#a7b6cc" font-size="13" font-weight="540">域、密级与文档访问权限</text>
+<rect x="707" y="121" width="290" height="59" rx="8" fill="#162237" stroke="#36506b"/>
+<text x="720" y="145" fill="#e6edf7" font-size="16" font-weight="540">按权限查缓存</text>
+<text x="720" y="166" fill="#a7b6cc" font-size="13" font-weight="540">域版本、缓存键与写入栅栏</text>
+<path d="M317 150h48" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<path d="M657 150h48" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<text x="27" y="216" fill="#78dcc5" font-size="13" font-weight="690">未命中 / 按已授权的当前修订重新检索</text>
+<rect x="707" y="229" width="290" height="59" rx="8" fill="#162237" stroke="#36506b"/>
+<text x="720" y="253" fill="#e6edf7" font-size="16" font-weight="540">检索前过滤</text>
+<text x="720" y="274" fill="#a7b6cc" font-size="13" font-weight="540">两路 Milvus 检索均限于授权修订</text>
+<rect x="367" y="229" width="290" height="59" rx="8" fill="#162237" stroke="#36506b"/>
+<text x="380" y="253" fill="#e6edf7" font-size="16" font-weight="540">稠密检索与 BM25 融合</text>
+<text x="380" y="274" fill="#a7b6cc" font-size="13" font-weight="540">在 BGE 重排前复验候选</text>
+<rect x="27" y="229" width="290" height="59" rx="8" fill="#162237" stroke="#36506b"/>
+<text x="40" y="253" fill="#e6edf7" font-size="16" font-weight="540">重排与证据展开</text>
+<text x="40" y="274" fill="#a7b6cc" font-size="13" font-weight="540">读取规范证据前复验所选引用</text>
+<path d="M852 180v48" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<path d="M707 258h-48" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<path d="M367 258h-48" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="27" y="330" width="420" height="59" rx="8" fill="#162237" stroke="#36506b"/>
+<text x="40" y="354" fill="#e6edf7" font-size="16" font-weight="540">按权限写入缓存</text>
+<text x="40" y="375" fill="#a7b6cc" font-size="13" font-weight="540">复验授权，持共享锁执行条件写入</text>
+<rect x="565" y="330" width="432" height="59" rx="8" fill="#162237" stroke="#36506b"/>
+<text x="578" y="354" fill="#e6edf7" font-size="16" font-weight="540">复验缓存命中结果</text>
+<text x="578" y="375" fill="#a7b6cc" font-size="13" font-weight="540">重查权限、修订、来源与域版本</text>
+<path d="M172 288v41" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<path d="M997 150h14v200h-13" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="244" y="428" width="537" height="59" rx="8" fill="#142b30" stroke="#35615e"/>
+<text x="257" y="452" fill="#e6edf7" font-size="16" font-weight="540">最终授权与结构化证据</text>
+<text x="257" y="473" fill="#a7b6cc" font-size="13" font-weight="540">检查令牌有效期，持锁交付并关联请求标识</text>
+<path d="M240 389v23h130v15" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<path d="M780 389v23h-120v15" fill="none" stroke="#92afd2" stroke-width="1.8" marker-end="url(#a)"/>
+<text x="27" y="517" fill="#a7b6cc" font-size="14" font-weight="540">绕过缓存时直接检索。陈旧条目可触发重查，域版本变化时停止交付。</text>
+</svg>

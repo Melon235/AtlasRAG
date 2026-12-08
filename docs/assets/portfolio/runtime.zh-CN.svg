@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 380" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, Noto Sans CJK SC, PingFang SC, sans-serif">
+<title id="title">统一运行时与应用入口</title><desc id="desc">同一运行时共享模型，协调查询准入、维护与取消后的资源释放。</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1l6 3-6 3" fill="none" stroke="#92afd2" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0.5" y="0.5" width="1055" height="379" rx="15" fill="#0b111c" stroke="#27364a"/>
+<rect x="27" y="28" width="4" height="44" rx="2" fill="#78dcc5" stroke="none"/>
+<text x="43" y="47" font-size="25" fill="#e6edf7" font-weight="660">统一运行时与应用入口</text>
+<text x="43" y="71" font-size="15" fill="#a7b6cc" font-weight="500">同一运行时共享模型，协调查询准入、维护与取消后的资源释放。</text>
+<rect x="27" y="98" width="1002" height="69" rx="10" fill="#111a29" stroke="#27364a"/>
+<text x="41" y="121" font-size="15" fill="#a7b6cc" font-weight="650">应用入口</text>
+<rect x="47" y="126" width="244" height="32" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="58" y="147.0" font-size="16" fill="#e6edf7" font-weight="640">工作台与公开接口</text>
+<rect x="314" y="126" width="182" height="32" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="325" y="147.0" font-size="16" fill="#e6edf7" font-weight="640">命令行查询</text>
+<rect x="519" y="126" width="277" height="32" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="530" y="147.0" font-size="16" fill="#e6edf7" font-weight="640">命令行维护</text>
+<rect x="27" y="201" width="1002" height="151" rx="10" fill="#111a29" stroke="#27364a"/>
+<text x="41" y="224" font-size="15" fill="#a7b6cc" font-weight="650">单一运行时持有模型与索引资源</text>
+<rect x="47" y="250" width="244" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="58" y="272" font-size="16" fill="#e6edf7" font-weight="640">ApplicationCoordinator</text>
+<text x="58" y="289" font-size="12" fill="#a7b6cc" font-weight="500">准入与维护</text>
+<rect x="330" y="250" width="200" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="341" y="272" font-size="16" fill="#78dcc5" font-weight="640">RuntimeGate</text>
+<text x="341" y="289" font-size="12" fill="#a7b6cc" font-weight="500">查询租约与排空</text>
+<rect x="568" y="250" width="214" height="50" rx="7" fill="#142b30" stroke="#35615e"/>
+<text x="579" y="272" font-size="16" fill="#78dcc5" font-weight="640">ResourceGuard</text>
+<text x="579" y="289" font-size="12" fill="#a7b6cc" font-weight="500">资源保护与任务结算</text>
+<rect x="820" y="250" width="188" height="50" rx="7" fill="#162237" stroke="#36506b"/>
+<text x="831" y="272" font-size="16" fill="#e6edf7" font-weight="640">共享 CUDA 模型</text>
+<text x="831" y="289" font-size="12" fill="#a7b6cc" font-weight="500">Qwen3 与 BGE</text>
+<path d="M 291 275 H 330" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 530 275 H 568" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 782 275 H 820" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M 167 167 V 181 H 520" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round"/>
+<path d="M 405 167 V 181" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round"/>
+<path d="M 659 167 V 181 H 520" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round"/>
+<path d="M 520 181 V 239 H 167 V 250" fill="none" stroke="#92afd2" stroke-width="1.65" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="47" y="330" font-size="15" fill="#a7b6cc" font-weight="500">ApplicationComposition 组装运行时。FastAPI 通过回环地址返回经过校验的 SSE 事件。</text>
+</svg>
