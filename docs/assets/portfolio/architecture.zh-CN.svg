@@ -4,7 +4,7 @@
 <text x="27" y="41" fill="#e6edf7" font-size="26" font-weight="650">AtlasRAG 系统架构</text>
 <text x="27" y="68" fill="#a7b6cc" font-size="15" font-weight="540">统一运行时负责索引发布、查询准入和本地模型调度。</text>
 <text x="27" y="107" fill="#78dcc5" font-size="13" font-weight="690">稳定版 / v1.0.0 知识工作台</text>
-<text x="530" y="107" fill="#78dcc5" font-size="13" font-weight="690">独立扩展 / stage/13-enterprise-mcp</text>
+<text x="530" y="107" fill="#78dcc5" font-size="13" font-weight="690">独立扩展 / atlasrag-mcp</text>
 <rect x="27" y="119" width="467" height="59" rx="8" fill="#162237" stroke="#36506b"/>
 <text x="40" y="143" fill="#e6edf7" font-size="16" font-weight="540">知识工作台与命令行</text>
 <text x="40" y="164" fill="#a7b6cc" font-size="13" font-weight="540">同源 HTTP 与 SSE 事件流</text>

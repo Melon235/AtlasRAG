@@ -10,7 +10,7 @@ AtlasRAG 把本地 PDF、Office 文档、Markdown 和文本构建成可检索的
 | --- | --- |
 | v1.0.0 工作台与命令行 | 按文件等条件提问，查看经审阅的回答、引用和检索轨迹。 |
 | 知识库维护 | 解析文档、发布通过校验的修订，并重建派生索引。 |
-| [企业级 MCP 扩展](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) | 通过独立分支维护的 HTTP 工具，读取权限范围内的结构化本地证据。 |
+| [企业级 MCP 扩展](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) | 通过独立分支维护的 HTTP 工具，读取权限范围内的结构化本地证据。 |
 
 ## 系统架构
 
@@ -44,7 +44,7 @@ AtlasRAG 把本地 PDF、Office 文档、Markdown 和文本构建成可检索的
 
 ### 6. 按调用方权限交付 MCP 证据
 
-扩展分支的 HTTP 工具 `search_domain_docs` 从已验证 JWT 确定调用方权限。共享运行时按授权修订过滤两路检索，并在交付缓存证据前复验权限与来源。独立目录模式使用清单、词法检索和进程内缓存。 [实现源码](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/src/atlasrag/mcp/service.py)
+扩展分支的 HTTP 工具 `search_domain_docs` 从已验证 JWT 确定调用方权限。共享运行时按授权修订过滤两路检索，并在交付缓存证据前复验权限与来源。独立目录模式使用清单、词法检索和进程内缓存。 [实现源码](https://github.com/Melon235/AtlasRAG/blob/atlasrag-mcp/src/atlasrag/mcp/service.py)
 
 ![按调用方权限交付 MCP 证据](docs/assets/portfolio/mcp.zh-CN.svg)
 

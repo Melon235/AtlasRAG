@@ -10,7 +10,7 @@ AtlasRAG turns local PDFs, Office files, Markdown and text into a searchable kno
 | --- | --- |
 | v1.0.0 Workbench and CLI | Ask scoped questions and inspect reviewed answers, citations and retrieval events. |
 | Knowledge maintenance | Parse documents, publish verified revisions and rebuild the derived index. |
-| [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) | Retrieve authorized, structured local evidence through the separately maintained HTTP tool. |
+| [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) | Retrieve authorized, structured local evidence through the separately maintained HTTP tool. |
 
 ## System architecture
 
@@ -44,7 +44,7 @@ The Workbench and CLI reuse local Qwen3 and BGE models. The coordinator admits q
 
 ### 6. Deliver MCP evidence within the caller’s permissions
 
-On the extension branch, the HTTP tool `search_domain_docs` resolves caller permissions from a verified JWT. Shared runtime mode filters both retrieval paths by authorized revision and rechecks cached evidence before delivery. Directory mode uses a manifest, lexical retrieval and an in-process cache. [Source](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/src/atlasrag/mcp/service.py)
+On the extension branch, the HTTP tool `search_domain_docs` resolves caller permissions from a verified JWT. Shared runtime mode filters both retrieval paths by authorized revision and rechecks cached evidence before delivery. Directory mode uses a manifest, lexical retrieval and an in-process cache. [Source](https://github.com/Melon235/AtlasRAG/blob/atlasrag-mcp/src/atlasrag/mcp/service.py)
 
 ![Deliver MCP evidence within the caller’s permissions](docs/assets/portfolio/mcp.svg)
 

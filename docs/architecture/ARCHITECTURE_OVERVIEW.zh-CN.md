@@ -24,7 +24,7 @@
 
 ![系统架构](../assets/portfolio/architecture.zh-CN.svg)
 
-稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
+稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
 
 - **数据平面三件套明确分工：** PostgreSQL `17.8`（**不使用 `pgvector`**）仅承担结构化规范事实源与版本槽位；Milvus `v2.6.20` (`atlas_chunks`, `enable_dynamic_field=false`) 专职 Dense HNSW + BM25 稀疏混合检索引擎；Redis `8.2.10` 承担精确请求级 Query Cache 与 `TEXT_PARENT` Parent Context Cache。
 
@@ -64,4 +64,4 @@
 
 在共享运行时模式下，服务按调用方的域、密级与 ACL 主体限定 Milvus 可检索的修订。复用缓存证据前，服务会根据 PostgreSQL 中的当前记录再次校验权限与出处。
 
-[Stage 13 实现报告](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/stages/stage-13-report.md)
+[Stage 13 实现报告](https://github.com/Melon235/AtlasRAG/blob/atlasrag-mcp/docs/stages/stage-13-report.md)

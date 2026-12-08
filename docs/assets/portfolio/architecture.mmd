@@ -1,7 +1,7 @@
 flowchart TB
   subgraph shared["Shared Runtime Mode · single owner and coordinator"]
     WB["Knowledge Workbench / CLI"] --> QA["Session cache or RAG orchestration"] --> Answer["Reviewed answer and citations"]
-    MCP["Enterprise MCP Service · stage/13-enterprise-mcp"] --> Auth["Verified JWT and document ACL"] --> Local["Scoped local retrieval and revalidation"] --> Evidence["Structured evidence and canonical provenance"]
+    MCP["Enterprise MCP Service · atlasrag-mcp"] --> Auth["Verified JWT and document ACL"] --> Local["Scoped local retrieval and revalidation"] --> Evidence["Structured evidence and canonical provenance"]
     Build["Parse and publish current revisions"] --> PG["PostgreSQL · canonical"] & MV["Milvus · dense / BM25"]
     QA -.- Resources["Local Qwen3 / BGE · PostgreSQL / Milvus / Redis"]
     Local -.- Resources

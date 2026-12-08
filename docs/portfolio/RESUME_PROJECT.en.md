@@ -11,4 +11,4 @@ AtlasRAG builds a local knowledge base from complex documents and returns review
 - Isolated cached answers by session and request, with a write fence across knowledge updates. Two recorded sessions each supplied one SSE miss/hit pair, measuring 2712.66 → 5.07 ms and 1388.81 → 6.75 ms.
 - On the Enterprise MCP branch, the HTTP tool `search_domain_docs` restricts retrieval to authorized revisions and revalidates evidence on cache hits. It returns local evidence and canonical provenance to the authenticated caller.
 
-[Architecture](../assets/portfolio/README.en.md) · [Measurement scope and controls](../experiments/EXPERIMENT_REPORT.en.md) · [Enterprise MCP source](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp/src/atlasrag/mcp)
+[Architecture](../assets/portfolio/README.en.md) · [Measurement scope and controls](../experiments/EXPERIMENT_REPORT.en.md) · [Enterprise MCP source](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp/src/atlasrag/mcp)
