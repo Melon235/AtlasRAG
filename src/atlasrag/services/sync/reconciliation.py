@@ -99,9 +99,9 @@ def _clear_building(
 
 
 def classify_source(
-    root: Path, relative_source_path: str
+    root: Path, relative_source_path: str, *, publication_sources_only: bool = False
 ) -> tuple[SourceAvailability, str | None]:
-    """Return MISSING only for a confirmed absent regular source path.
+    """Return MISSING for an absent source or a hidden path excluded from publication.
 
     Any inaccessible root, unreadable path, invalid identity, symlink or
     non-regular entry is UNAVAILABLE so callers never authorize destructive
@@ -118,6 +118,10 @@ def classify_source(
         canonical = canonical_relative_source_path(relative_source_path)
     except (TypeError, ValueError):
         return SourceAvailability.UNAVAILABLE, None
+    if publication_sources_only and any(
+        part.startswith(".") for part in canonical.split("/")
+    ):
+        return SourceAvailability.MISSING, None
     candidate = root.joinpath(*canonical.split("/"))
     try:
         info = candidate.lstat()
@@ -125,7 +129,7 @@ def classify_source(
         return SourceAvailability.MISSING, None
     except (OSError, RuntimeError):
         return SourceAvailability.UNAVAILABLE, None
-    if not S_ISREG(info.st_mode):
+    if not S_ISREG(info.st_mode) or (publication_sources_only and info.st_nlink != 1):
         return SourceAvailability.UNAVAILABLE, None
     try:
         source = SourceFile.from_knowledge_directory(root, canonical)
@@ -147,6 +151,7 @@ class StartupReconciliationService:
         clock: Clock,
         index: object | None = None,
         current_repair: object | None = None,
+        publication_sources_only: bool = False,
     ) -> None:
         self._uow_factory = uow_factory
         self._knowledge_directory = knowledge_directory
@@ -156,12 +161,15 @@ class StartupReconciliationService:
         # production composition provides the real provider and repair service.
         self._index = index
         self._current_repair = current_repair
+        self._publication_sources_only = publication_sources_only
 
     def _source_state(
         self, document: StoredDocument
     ) -> tuple[_SourceState, str | None]:
         availability, digest = classify_source(
-            self._knowledge_directory, document.relative_source_path
+            self._knowledge_directory,
+            document.relative_source_path,
+            publication_sources_only=self._publication_sources_only,
         )
         return _SourceState[availability.value], digest
 

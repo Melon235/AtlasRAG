@@ -125,6 +125,7 @@ def scan_files_at(
     root_fd: int,
     *,
     text_paths: Collection[str] | None = None,
+    reject_special: bool = False,
     cached_stats: Mapping[str, DirectoryFile] | None = None,
 ) -> list[DirectoryFile]:
     documents: list[DirectoryFile] = []
@@ -221,6 +222,8 @@ def scan_files_at(
                         if not unchanged(before, os.fstat(stream.fileno())):
                             raise ValueError("Document changed during scan")
                 else:
+                    if reject_special and not stat.S_ISREG(listed.st_mode):
+                        raise ValueError("Unexpected special file")
                     continue
                 if not unchanged(
                     listed, os.stat(entry.name, dir_fd=parent, follow_symlinks=False)

@@ -18,6 +18,8 @@ from pydantic import (
 from atlasrag._canonical import validate_unicode_scalar_text
 from atlasrag.domain.base import FrozenModel, StrictReal
 
+STDLIB_PARSER_VERSION = "parser-v1-stdlib-binary-v1"
+
 _HTTP_URL_ADAPTER: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 PositiveStrictInt = Annotated[StrictInt, Field(gt=0)]
 Port = Annotated[StrictInt, Field(ge=1, le=65535)]

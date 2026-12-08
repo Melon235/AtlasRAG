@@ -16,7 +16,7 @@ from redis.backoff import NoBackoff
 from redis.retry import Retry
 
 from atlasrag.application.retrieval import RetrievalExecution
-from atlasrag.config.models import RuntimeConfig
+from atlasrag.config.models import STDLIB_PARSER_VERSION, RuntimeConfig
 from atlasrag.domain.errors import (
     ConfigurationError,
     DependencyError,
@@ -39,6 +39,7 @@ from atlasrag.providers.index.schema import (
     COLLECTION_NAME,
     SUPPORTED_MILVUS_SCHEMA_VERSIONS,
 )
+from atlasrag.providers.parsing.base import DocumentParser
 from atlasrag.providers.parsing.mineru import MinerUParser
 from atlasrag.providers.reranker.base import RerankerModelIdentity
 from atlasrag.providers.reranker.bge import (
@@ -60,7 +61,7 @@ from atlasrag.runtime.coordinator import (
 from atlasrag.runtime.gate import RuntimeGate
 from atlasrag.runtime.health import DependencyHealth, HealthRegistry
 from atlasrag.runtime.maintenance import MaintenanceCoordinator
-from atlasrag.runtime.ownership import RuntimeOwnershipLock
+from atlasrag.runtime.ownership import RuntimeOwnershipLock, canonical_lock_path
 from atlasrag.runtime.resources import (
     GuardedEmbeddingProvider,
     GuardedMinerUParser,
@@ -143,7 +144,7 @@ def validate_runtime_composition_config(config: RuntimeConfig) -> None:
     part_i = config.part_i
     if (
         part_i.loader_behavior_version != "loader-v1"
-        or part_i.parser_behavior_version != "parser-v1"
+        or part_i.parser_behavior_version not in {"parser-v1", STDLIB_PARSER_VERSION}
         or part_i.chunker_behavior_version != DEFAULT_CHUNKER_BEHAVIOR_VERSION
         or part_i.representation_version not in _SUPPORTED_REPRESENTATION_VERSIONS
         or part_i.embedding_dimension != QWEN_DIMENSION
@@ -249,7 +250,15 @@ async def _retry_startup_dependency(
 class ApplicationComposition:
     """Own shared infrastructure and expose one ApplicationCoordinator."""
 
-    def __init__(self, config: RuntimeConfig) -> None:
+    def __init__(
+        self,
+        config: RuntimeConfig,
+        *,
+        binary_parser: DocumentParser | None = None,
+        native_parser_guard: Callable[[DocumentParser], DocumentParser] | None = None,
+    ) -> None:
+        self._binary_parser = binary_parser
+        self._native_parser_guard = native_parser_guard
         self._config = config
         self._ownership = RuntimeOwnershipLock()
         self._pool: PostgresPool | None = None
@@ -272,12 +281,22 @@ class ApplicationComposition:
         *,
         observer: ProductionObserver | None = None,
         on_shutdown_settled: Callable[[], Awaitable[None] | None] | None = None,
+        begin_publication: Callable[[Path], None] | None = None,
     ) -> ApplicationCoordinator:
         if self._closed:
             raise RuntimeError("composition is closed")
+        if (self._config.part_i.parser_behavior_version == STDLIB_PARSER_VERSION) != (
+            self._binary_parser is not None
+        ):
+            raise ConfigurationError
         validate_runtime_composition_config(self._config)
         self._ownership.acquire()
         try:
+            pending = canonical_lock_path().with_name("mcp-publication.pending")
+            if begin_publication is not None:
+                begin_publication(pending)
+            elif pending.is_symlink() or pending.exists():
+                raise ConfigurationError
             config = self._config
             startup_attempts = config.runtime.startup_attempts
             startup_delay = config.runtime.startup_retry_delay_seconds
@@ -425,8 +444,17 @@ class ApplicationComposition:
             if build_business is None:
                 from atlasrag.runtime.production import build_default_business
 
-                build_business = build_default_business
-            business = await build_business(shared)
+                business = (
+                    await build_default_business(shared)
+                    if self._binary_parser is None and self._native_parser_guard is None
+                    else await build_default_business(
+                        shared,
+                        binary_parser=self._binary_parser,
+                        native_parser_guard=self._native_parser_guard,
+                    )
+                )
+            else:
+                business = await build_business(shared)
             self._business = business
             gate = RuntimeGate()
             tasks = InFlightTaskRegistry()
@@ -446,7 +474,7 @@ class ApplicationComposition:
                 postgres=self._pool.health,
                 milvus=self._milvus.health,
                 redis=self._redis.health,
-                searxng=_probe_searxng,
+                searxng=_probe_searxng if begin_publication is None else None,
                 embedding=_initialized,
                 reranker=_initialized if guarded_reranker is not None else _unavailable,
                 probe_timeout=config.runtime.health_probe_timeout_seconds,

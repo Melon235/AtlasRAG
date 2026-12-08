@@ -348,6 +348,10 @@ class ApplicationCoordinator:
         finally:
             self._deps.tasks.unregister(current)
 
+    async def verify_published_index(self) -> GlobalSafetyResult:
+        """Read the canonical global projection verdict under the caller's publication fence."""
+        return await self._deps.verify()
+
     async def readiness(self) -> bool:
         current = self._begin_operation(TaskKind.HEALTH)
         try:

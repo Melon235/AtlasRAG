@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -29,6 +30,8 @@ from atlasrag.providers.generation.deepseek import (
     DeepSeekQueryRewriteProvider,
     DeepSeekSummaryProvider,
 )
+from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
+from atlasrag.providers.parsing.base import DocumentParser
 from atlasrag.providers.parsing.docling import DoclingParser
 from atlasrag.providers.parsing.markdown import MarkdownParser
 from atlasrag.providers.parsing.routing import ParserRouter
@@ -126,7 +129,31 @@ def _uow_factory(pool: Any) -> Any:
     return lambda: PostgresUnitOfWork(pool)
 
 
-async def build_default_business(shared: SharedResources) -> BusinessBundle:
+def shared_parser_router(
+    mineru: DocumentParser,
+    binary_parser: DocumentParser | None = None,
+    *,
+    native_parser_guard: Callable[[DocumentParser], DocumentParser] | None = None,
+) -> ParserRouter:
+    def native(parser: DocumentParser) -> DocumentParser:
+        return (
+            native_parser_guard(parser) if native_parser_guard is not None else parser
+        )
+
+    return ParserRouter(
+        mineru=binary_parser or native(mineru),
+        docling=binary_parser or native(DoclingParser()),
+        markdown=native(MarkdownParser(anchor_table_headers=binary_parser is not None)),
+        text=native(TextParser()),
+    )
+
+
+async def build_default_business(
+    shared: SharedResources,
+    *,
+    binary_parser: DocumentParser | None = None,
+    native_parser_guard: Callable[[DocumentParser], DocumentParser] | None = None,
+) -> BusinessBundle:
     """Assemble the existing Part I/II services without alternate algorithms."""
 
     validate_shared_resource_contracts(shared)
@@ -135,12 +162,8 @@ async def build_default_business(shared: SharedResources) -> BusinessBundle:
     factory = _uow_factory(shared.pool)
     pipeline = pipeline_fingerprint(config)
 
-    mineru = shared.guarded_mineru
-    parsers = ParserRouter(
-        mineru=mineru,
-        docling=DoclingParser(),
-        markdown=MarkdownParser(),
-        text=TextParser(),
+    parsers = shared_parser_router(
+        shared.guarded_mineru, binary_parser, native_parser_guard=native_parser_guard
     )
     build_resources = BuildResources(
         config=config,
@@ -200,6 +223,9 @@ async def build_default_business(shared: SharedResources) -> BusinessBundle:
         clock=now,
         batch_size=1,
     )
+    publication_sources_only = (
+        config.part_i.milvus_schema_version == MILVUS_SCHEMA_VERSION_V2_ACL
+    )
     reconciliation = StartupReconciliationService(
         factory,
         knowledge_directory=shared.knowledge_directory,
@@ -207,11 +233,14 @@ async def build_default_business(shared: SharedResources) -> BusinessBundle:
         clock=now,
         index=shared.milvus,
         current_repair=repair,
+        publication_sources_only=publication_sources_only,
     )
     verification = GlobalKnowledgeVerificationService(factory, shared.milvus, config)
     sync_services = SyncServices(
         reconciliation=reconciliation,
-        scanner=KnowledgeDirectoryScanner(),
+        scanner=KnowledgeDirectoryScanner(
+            publication_sources_only=publication_sources_only
+        ),
         database_snapshot=CanonicalDatabaseSnapshotService(factory),
         planner=SyncPlanner(),
         build_execution=builds,
@@ -221,6 +250,7 @@ async def build_default_business(shared: SharedResources) -> BusinessBundle:
             leases=_DeletionLeases(shared.pool),  # type: ignore[arg-type]
             knowledge_directory=shared.knowledge_directory,
             clock=now,
+            publication_sources_only=publication_sources_only,
         ),
         verification=verification,
         pipeline=pipeline,

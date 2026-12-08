@@ -42,9 +42,14 @@ _COLUMNS = """
     acl_principals
 """
 
-_UPSERT = f"""
+_INSERT = f"""
     INSERT INTO documents ({_COLUMNS})
     VALUES ({", ".join(["%s"] * 19)})
+"""
+
+_UPSERT = (
+    _INSERT
+    + """
     ON CONFLICT (document_id) DO UPDATE SET
         file_name = EXCLUDED.file_name,
         relative_source_path = EXCLUDED.relative_source_path,
@@ -61,6 +66,7 @@ _UPSERT = f"""
         parse_metadata = EXCLUDED.parse_metadata,
         updated_at = EXCLUDED.updated_at
 """
+)
 
 
 def _document_parameters(document: StoredDocument) -> tuple[object, ...]:
@@ -109,6 +115,13 @@ class DocumentRepository:
             await self._connection.execute(_UPSERT, _document_parameters(document))
 
     @marks_uow_failed
+    async def insert(self, document: StoredDocument) -> None:
+        """Insert a new identity without overwriting an intervening publication."""
+        self._guard()
+        with postgres_error_boundary():
+            await self._connection.execute(_INSERT, _document_parameters(document))
+
+    @marks_uow_failed
     async def get_by_id(self, document_id: str) -> StoredDocument | None:
         return await self._get_one("document_id", require_canonical_id(document_id))
 
@@ -125,9 +138,31 @@ class DocumentRepository:
         canonical_id = require_canonical_id(document_id)
         with postgres_error_boundary():
             cursor = await self._connection.execute(
-                "DELETE FROM documents WHERE document_id = %s", (canonical_id,)
+                """
+                DELETE FROM documents WHERE document_id = %s
+                RETURNING domain_id, acl_principals <> '[]'::jsonb AS revoked
+                """,
+                (canonical_id,),
             )
-        return validate_rowcount(cursor.rowcount)
+            removed = validate_rowcount(cursor.rowcount)
+            if removed:
+                old = await cursor.fetchone()
+                if old is None or type(old["revoked"]) is not bool:
+                    raise CanonicalDataError
+                if old["revoked"]:
+                    # The delete trigger has already advanced and locked this epoch.
+                    state = await self._connection.execute(
+                        """
+                        UPDATE domain_security_state
+                        SET min_token_iat = GREATEST(min_token_iat,
+                            floor(extract(epoch FROM clock_timestamp()))::bigint)
+                        WHERE domain_id = %s
+                        """,
+                        (old["domain_id"],),
+                    )
+                    if state.rowcount != 1:
+                        raise CanonicalDataError
+        return removed
 
     @marks_uow_failed
     async def list(self) -> tuple[StoredDocument, ...]:

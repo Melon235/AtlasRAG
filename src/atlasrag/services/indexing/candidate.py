@@ -14,6 +14,7 @@ from atlasrag.providers.embedding.base import (
     EmbeddingProvider,
     validate_embedding_output,
 )
+from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
 from atlasrag.repositories.postgres.records import IngestionStatus, StoredDocument
 from atlasrag.services.indexing.canonical import (
     CanonicalCandidate,
@@ -74,6 +75,7 @@ async def _write_batch(
     embedding: EmbeddingProvider,
     index: CandidateIndex,
     dimension: int,
+    include_acl: bool,
 ) -> None:
     # This frame owns all vectors/records and ends before the next embed call.
     representations = tuple(builder.build(chunk) for chunk in chunks)
@@ -92,7 +94,10 @@ async def _write_batch(
                 vector,
                 domain_id=candidate.stored_document.domain_id,
                 classification_rank=candidate.stored_document.classification_rank,
-            )
+            ),
+            acl_principals=candidate.stored_document.acl_principals
+            if include_acl
+            else None,
         )
         for chunk, representation, vector in zip(
             chunks, representations, vectors, strict=True
@@ -172,6 +177,8 @@ async def index_candidate(
             embedding=embedding,
             index=index,
             dimension=runtime.part_i.embedding_dimension,
+            include_acl=runtime.part_i.milvus_schema_version
+            == MILVUS_SCHEMA_VERSION_V2_ACL,
         )
     await index.wait_revision_visible(document_id, revision_id)
     return candidate

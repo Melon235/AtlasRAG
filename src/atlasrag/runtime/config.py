@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from atlasrag.config.models import RuntimeConfig
+from atlasrag.config.models import STDLIB_PARSER_VERSION, RuntimeConfig
 from atlasrag.domain.errors import ConfigurationError
 
 _SECRET_KEYS = frozenset({"postgres_password", "deepseek_api_key", "redis_password"})
@@ -37,6 +37,7 @@ def load_runtime_config(
     *,
     environ: Mapping[str, str] | None = None,
     config_file: Path | None = None,
+    stdlib_parsers: bool = False,
 ) -> RuntimeConfig:
     """Load checked-in JSON config then explicit ``ATLASRAG_`` env overrides.
 
@@ -69,7 +70,24 @@ def load_runtime_config(
             raise ConfigurationError
         _merge(payload, override)
     try:
-        return RuntimeConfig.model_validate(payload)
+        config = RuntimeConfig.model_validate(payload)
+        mode = source_env.get("ATLASRAG_MCP_STDLIB_PARSERS", "false").strip().lower()
+        if mode not in {"true", "false"}:
+            raise ConfigurationError
+        if stdlib_parsers or mode == "true":
+            if config.part_i.parser_behavior_version not in {
+                "parser-v1",
+                STDLIB_PARSER_VERSION,
+            }:
+                raise ConfigurationError
+            return config.model_copy(
+                update={
+                    "part_i": config.part_i.model_copy(
+                        update={"parser_behavior_version": STDLIB_PARSER_VERSION}
+                    )
+                }
+            )
+        return config
     except ValidationError as error:
         safe = _redacted(error.errors(include_url=False, include_input=False))
         raise ConfigurationError from ValueError(safe)

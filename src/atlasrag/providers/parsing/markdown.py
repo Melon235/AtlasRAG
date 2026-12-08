@@ -179,6 +179,9 @@ def _anchor(section_path: tuple[str, ...]) -> SourceAnchor | None:
 class MarkdownParser:
     """Parse a conservative Markdown subset without optional SDK imports."""
 
+    def __init__(self, *, anchor_table_headers: bool = False) -> None:
+        self._anchor_table_headers = anchor_table_headers
+
     async def parse(
         self,
         source: SourceFile,
@@ -323,6 +326,11 @@ class MarkdownParser:
                     rows.append(row)
                     row_index += 1
                 table_anchor = _anchor(section_path())
+                if table_anchor is None and self._anchor_table_headers:
+                    header = next((cell for cell in headers if cell.strip()), None)
+                    if header is None:
+                        raise _MarkdownFailure("MISSING_TABLE_ANCHOR")
+                    table_anchor = SourceAnchor(heading=header)
                 try:
                     table = TableData(
                         headers=headers,

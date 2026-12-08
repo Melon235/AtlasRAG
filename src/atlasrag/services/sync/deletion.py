@@ -44,12 +44,14 @@ class MissingSourceDeletionService:
         leases: DocumentLeaseManager,
         knowledge_directory: Path,
         clock: Clock,
+        publication_sources_only: bool = False,
     ) -> None:
         self._uow_factory = uow_factory
         self._index = index
         self._leases = leases
         self._knowledge_directory = knowledge_directory
         self._clock = clock
+        self._publication_sources_only = publication_sources_only
 
     async def _acquire(self, document_id: str) -> object | None:
         acquisition = asyncio.create_task(self._leases.acquire(document_id))
@@ -124,7 +126,9 @@ class MissingSourceDeletionService:
             try:
                 await self._probe(lease)
                 availability, _ = classify_source(
-                    self._knowledge_directory, action.relative_source_path
+                    self._knowledge_directory,
+                    action.relative_source_path,
+                    publication_sources_only=self._publication_sources_only,
                 )
                 if availability is not SourceAvailability.MISSING:
                     items.append(

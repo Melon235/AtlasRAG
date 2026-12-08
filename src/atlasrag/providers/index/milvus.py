@@ -718,6 +718,15 @@ class MilvusIndexProvider:
                     raise IndexProjectionMalformedError
                 if not response:
                     break
+                # The legacy projection model supplies quarantine defaults for v1.
+                # A v2 proof requires the actual ACL scalars returned by Milvus.
+                if self._schema_version == MILVUS_SCHEMA_VERSION_V2_ACL and any(
+                    not isinstance(row, Mapping)
+                    or "domain_id" not in row
+                    or "classification_rank" not in row
+                    for row in response
+                ):
+                    raise IndexProjectionMalformedError
                 try:
                     page = tuple(
                         MilvusRevisionProjection.model_validate(row) for row in response

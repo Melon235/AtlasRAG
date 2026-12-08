@@ -490,17 +490,36 @@ def _office(raw: bytes, word: bool) -> Iterator[ParsedBlock]:
     yield from (_docx(parts) if word else _xlsx(parts))
 
 
+def pdf_table_cells(line: str) -> list[str]:
+    # Strip whitespace adjacent to an actual pipe before splitting aligned columns.
+    # Scanning for a pipe from every whitespace position takes quadratic time.
+    parts = line.strip().strip("|").split("|", _MAX_TEXT)
+    if len(parts) > _MAX_TEXT:
+        raise LocalDocumentParseError("Table row exceeds evidence limit")
+    cells: list[str] = []
+    for index, part in enumerate(parts):
+        if index:
+            part = part.lstrip()
+        if index < len(parts) - 1:
+            part = part.rstrip()
+        remaining = _MAX_TEXT - len(cells)
+        if remaining == 0:
+            raise LocalDocumentParseError("Table row exceeds evidence limit")
+        cells.extend(re.split(r"\t+| {2,}", part, maxsplit=remaining))
+        if len(cells) > _MAX_TEXT:
+            raise LocalDocumentParseError("Table row exceeds evidence limit")
+    return cells
+
+
 def _pdf(raw: bytes) -> Iterator[ParsedBlock]:
     for number, lines in enumerate(pdf_pages(raw), 1):
         i = 0
         paragraph: list[str] = []
         while i < len(lines):
-            columns = re.split(r"\s*\|\s*|\t+| {2,}", lines[i].strip().strip("|"))
+            columns = pdf_table_cells(lines[i])
             if len(columns) > 1:
                 j = i + 1
-                while j < len(lines) and len(
-                    re.split(r"\s*\|\s*|\t+| {2,}", lines[j].strip().strip("|"))
-                ) == len(columns):
+                while j < len(lines) and len(pdf_table_cells(lines[j])) == len(columns):
                     j += 1
                 if j - i >= 2:
                     yield from _paragraph("\n".join(paragraph), ())

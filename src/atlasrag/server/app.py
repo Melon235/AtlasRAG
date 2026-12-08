@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from importlib.resources import files as resource_files
@@ -18,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from atlasrag._canonical import canonical_sha256
 from atlasrag.config.fingerprint import pipeline_fingerprint, runtime_fingerprint
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.errors import (
@@ -26,19 +26,22 @@ from atlasrag.domain.errors import (
     RuntimeShutdownFailedError,
 )
 from atlasrag.domain.mcp import (
-    DocumentVersionConstraints,
     PrincipalContext,
     SearchDomainDocsRequest,
     SearchDomainDocsResponse,
 )
 from atlasrag.mcp.auth import PrincipalResolver
+from atlasrag.mcp.bootstrap import (
+    load_versions,
+    publication_directory,
+    shared_composition,
+)
 from atlasrag.mcp.cache import RedisMcpEvidenceCache
 from atlasrag.mcp.config import McpConfig
 from atlasrag.mcp.revalidation import CanonicalAclRevalidator
 from atlasrag.mcp.server import create_mcp_asgi_app
 from atlasrag.mcp.service import McpSearchDomainDocsService
 from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
-from atlasrag.runtime.composition import ApplicationComposition
 from atlasrag.runtime.coordinator import ApplicationCoordinator
 from atlasrag.server.auth import (
     build_allowed_hosts,
@@ -468,31 +471,24 @@ def _enterprise_evidence(
         raise ConfigurationError
     versions: dict[tuple[str, str], str] = {}
     if config.publication_manifest_path:
-        try:
-            data = json.loads(Path(config.publication_manifest_path).read_bytes())
-        except (OSError, ValueError, RecursionError):
-            raise ConfigurationError from None
-        if not isinstance(data, dict) or not isinstance(data.get("documents"), list):
-            raise ConfigurationError
-        for record in data["documents"]:
-            entry = DocumentVersionConstraints.model_validate(record)
-            if (
-                not entry.document_id
-                or not entry.revision_id
-                or not entry.document_version
-            ):
-                raise ConfigurationError
-            key = (entry.document_id, entry.revision_id)
-            if key in versions:
-                raise ConfigurationError
-            versions[key] = entry.document_version
+        with publication_directory(
+            Path(config.publication_manifest_path),
+            Path(runtime.infrastructure.knowledge_directory),
+            require_corpus=False,
+        ) as publication:
+            versions = load_versions(publication)
     return McpSearchDomainDocsService(
         config=config,
         revalidator=CanonicalAclRevalidator(access.uow_factory, versions),
         local=access.services,
         cache=RedisMcpEvidenceCache(access.redis),
         pipeline_fp=pipeline_fingerprint(runtime),
-        retrieval_semantics_fp=runtime_fingerprint(runtime),
+        retrieval_semantics_fp=canonical_sha256(
+            [
+                runtime_fingerprint(runtime),
+                sorted((doc, rev, version) for (doc, rev), version in versions.items()),
+            ]
+        ),
     )
 
 
@@ -531,7 +527,7 @@ def create_app(
             if coordinator_factory is not None:
                 active_coordinator = await coordinator_factory(runtime_config)
             else:
-                active_coordinator = await ApplicationComposition(runtime_config).start(
+                active_coordinator = await shared_composition(runtime_config).start(
                     observer=active_event_bus
                 )
         sessions = SessionRegistry(server_config)

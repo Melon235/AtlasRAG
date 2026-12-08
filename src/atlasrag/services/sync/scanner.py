@@ -45,13 +45,17 @@ def _relative_path(path: Path, root: Path) -> str:
         raise ScanError("SCAN_INVALID_SOURCE_PATH") from None
 
 
-def _scan_file(root: Path, path: Path, relative_path: str) -> ScanEntry | None:
+def _scan_file(
+    root: Path, path: Path, relative_path: str, *, publication_sources_only: bool
+) -> ScanEntry | None:
     try:
         source_type_for_path(relative_path)
     except ValueError:
         return None
     try:
         before = path.stat(follow_symlinks=False)
+        if publication_sources_only and before.st_nlink != 1:
+            raise ScanError("SCAN_LINKED_SOURCE")
         source = SourceFile.from_knowledge_directory(root, relative_path)
         digest = content_hash(source)
         after = source.absolute_path.stat(follow_symlinks=False)
@@ -68,6 +72,10 @@ def _scan_file(root: Path, path: Path, relative_path: str) -> ScanEntry | None:
     if (
         before.st_size != after.st_size
         or before.st_mtime_ns != after.st_mtime_ns
+        or (
+            publication_sources_only
+            and (after.st_nlink != 1 or before.st_ctime_ns != after.st_ctime_ns)
+        )
         or before.st_ino != after.st_ino
         or before.st_dev != after.st_dev
     ):
@@ -78,22 +86,40 @@ def _scan_file(root: Path, path: Path, relative_path: str) -> ScanEntry | None:
         raise ScanError("SCAN_INVALID_SOURCE") from None
 
 
-def _walk(root: Path, current: Path, entries: dict[str, ScanEntry]) -> None:
+def _walk(
+    root: Path,
+    current: Path,
+    entries: dict[str, ScanEntry],
+    *,
+    publication_sources_only: bool,
+) -> None:
     directory_entries = _scandir(current)
     for item in directory_entries:
+        if publication_sources_only and item.name.startswith("."):
+            continue
         try:
             if item.is_symlink():
                 raise ScanError("SCAN_SYMLINK_REJECTED")
             path = Path(item.path)
             if item.is_dir(follow_symlinks=False):
-                _walk(root, path, entries)
+                _walk(
+                    root,
+                    path,
+                    entries,
+                    publication_sources_only=publication_sources_only,
+                )
                 continue
             if not item.is_file(follow_symlinks=False):
                 raise ScanError("SCAN_SPECIAL_FILE")
             relative_path = _relative_path(path, root)
             if relative_path in entries:
                 raise ScanError("SCAN_DUPLICATE_SOURCE_IDENTITY")
-            entry = _scan_file(root, path, relative_path)
+            entry = _scan_file(
+                root,
+                path,
+                relative_path,
+                publication_sources_only=publication_sources_only,
+            )
             if entry is not None:
                 entries[relative_path] = entry
         except ScanError:
@@ -105,8 +131,13 @@ def _walk(root: Path, current: Path, entries: dict[str, ScanEntry]) -> None:
 class KnowledgeDirectoryScanner:
     """Return one immutable snapshot or fail; never expose a partial scan."""
 
+    def __init__(self, *, publication_sources_only: bool = False) -> None:
+        self._publication_sources_only = publication_sources_only
+
     def scan(self, knowledge_directory: Path) -> ScanSnapshot:
         root = _validate_root(knowledge_directory)
         entries: dict[str, ScanEntry] = {}
-        _walk(root, root, entries)
+        _walk(
+            root, root, entries, publication_sources_only=self._publication_sources_only
+        )
         return ScanSnapshot(entries=tuple(entries[path] for path in sorted(entries)))

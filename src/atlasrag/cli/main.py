@@ -153,6 +153,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_shared_client_flags(serve_parser, include_server_url=False)
 
+    serve_parser.add_argument(
+        "--stdlib-parsers",
+        action="store_true",
+        help="Use local standard-library PDF and Office readers.",
+    )
+    bootstrap = subparsers.add_parser(
+        "mcp-bootstrap", help="Synchronize and publish a shared-runtime ACL manifest."
+    )
+    for option in ("--config", "--manifest", "--output-versions"):
+        bootstrap.add_argument(option, type=Path, required=True)
+    bootstrap.add_argument("--stdlib-parsers", action="store_true")
+    bootstrap.add_argument("--json", action="store_true")
+
     mcp_parser = subparsers.add_parser(
         "mcp-serve",
         help="Run the Enterprise MCP Service in Local Directory Mode on loopback.",
@@ -564,7 +577,9 @@ def _cmd_serve(args: argparse.Namespace, *, environ: Mapping[str, str]) -> int:
 
     try:
         mcp_config = load_mcp_config(environ=environ)
-        runtime_config = load_runtime_config(environ=environ, config_file=args.config)
+        runtime_config = load_runtime_config(
+            environ=environ, config_file=args.config, stdlib_parsers=args.stdlib_parsers
+        )
         base_server_config = load_server_config(
             environ=environ, config_file=args.server_config
         )
@@ -1422,6 +1437,42 @@ def main(
         parser.print_help()
         return EXIT_USAGE_OR_CONFIG_ERROR
     try:
+        if args.command == "mcp-bootstrap":
+            import asyncio
+
+            from atlasrag.mcp.bootstrap import run_bootstrap
+
+            try:
+                runtime = load_runtime_config(
+                    config_file=args.config,
+                    environ=env,
+                    stdlib_parsers=args.stdlib_parsers,
+                )
+                configured = env.get("ATLASRAG_MCP_PUBLICATION_MANIFEST_PATH")
+                if args.output_versions.absolute() in (
+                    args.manifest.absolute(),
+                    args.config.absolute(),
+                ) or (
+                    configured
+                    and Path(configured).absolute() != args.output_versions.absolute()
+                ):
+                    raise ConfigurationError
+                summary = asyncio.run(
+                    run_bootstrap(runtime, args.manifest, args.output_versions)
+                )
+            except Exception as exc:
+                # Command boundary: SDK diagnostics may include connection details.
+                _emit_error(
+                    "Shared publication failed. Check the configuration, sources and runtime dependencies.",
+                    json_output=json_output,
+                    error_code=type(exc).__name__,
+                )
+                return EXIT_OPERATIONAL_ERROR
+            if json_output:
+                _emit_json(summary)
+            else:
+                print(f"Published {summary['bootstrapped_documents']} documents.")
+            return EXIT_OK
         if args.command == "mcp-serve":
             from atlasrag.mcp.config import load_mcp_config
             from atlasrag.server.launcher import serve_directory_mcp

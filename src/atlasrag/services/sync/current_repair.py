@@ -13,7 +13,7 @@ from enum import StrEnum
 from pydantic import ValidationError
 
 from atlasrag.config.fingerprint import pipeline_fingerprint
-from atlasrag.config.models import RuntimeConfig
+from atlasrag.config.models import STDLIB_PARSER_VERSION, RuntimeConfig
 from atlasrag.domain.errors import CanonicalDataError, InvariantViolationError
 from atlasrag.domain.indexing.models import EmbeddingModelIdentity
 from atlasrag.domain.ingestion.chunks import ChunkRecord, RetrievalRole
@@ -107,7 +107,26 @@ class CurrentIndexRepairService:
         if current.stored_document.current_pipeline_fingerprint != pipeline_fingerprint(
             self._runtime
         ):
-            raise CurrentRepairBlockedError("PIPELINE_NOT_REPRODUCIBLE")
+            # Current repair embeds persisted canonical chunks; a binary reader change
+            # alone preserves every input to this revision's embedding and projection.
+            alternate = {
+                "parser-v1": STDLIB_PARSER_VERSION,
+                STDLIB_PARSER_VERSION: "parser-v1",
+            }.get(self._runtime.part_i.parser_behavior_version)
+            if alternate is None:
+                raise CurrentRepairBlockedError("PIPELINE_NOT_REPRODUCIBLE")
+            prior = self._runtime.model_copy(
+                update={
+                    "part_i": self._runtime.part_i.model_copy(
+                        update={"parser_behavior_version": alternate}
+                    )
+                }
+            )
+            if (
+                current.stored_document.current_pipeline_fingerprint
+                != pipeline_fingerprint(prior)
+            ):
+                raise CurrentRepairBlockedError("PIPELINE_NOT_REPRODUCIBLE")
         if (
             self._runtime.part_i.representation_version
             not in SUPPORTED_REPRESENTATION_VERSIONS
@@ -196,6 +215,7 @@ class CurrentIndexRepairService:
             include_acl=self._runtime.part_i.milvus_schema_version
             == MILVUS_SCHEMA_VERSION_V2_ACL,
             domain_id=stored.domain_id,
+            acl_principals=stored.acl_principals,
             classification_rank=stored.classification_rank,
         )
         return (
@@ -267,7 +287,11 @@ class CurrentIndexRepairService:
                         vector,
                         domain_id=current.stored_document.domain_id,
                         classification_rank=current.stored_document.classification_rank,
-                    )
+                    ),
+                    acl_principals=current.stored_document.acl_principals
+                    if self._runtime.part_i.milvus_schema_version
+                    == MILVUS_SCHEMA_VERSION_V2_ACL
+                    else None,
                 )
                 for chunk, representation, vector in zip(
                     batch, representations, vectors, strict=True

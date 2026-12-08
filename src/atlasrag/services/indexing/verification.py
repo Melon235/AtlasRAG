@@ -70,6 +70,7 @@ def _expected(candidate: CanonicalCandidate, runtime: RuntimeConfig) -> dict[str
                 == MILVUS_SCHEMA_VERSION_V2_ACL,
                 domain_id=candidate.stored_document.domain_id,
                 classification_rank=candidate.stored_document.classification_rank,
+                acl_principals=candidate.stored_document.acl_principals,
             ).model_dump(mode="json")
         )
         for chunk in candidate.chunks
@@ -221,9 +222,13 @@ class CandidateVerificationAttempt:
                     try:
                         observed = MilvusRevisionProjection.model_validate(observed)
                         payload = observed.model_dump(mode="json")
-                        IndexStructuredMetadataV1.model_validate(
-                            payload["structured_metadata"]
-                        )
+                        structure = dict(payload["structured_metadata"])
+                        if (
+                            self.__runtime.part_i.milvus_schema_version
+                            == MILVUS_SCHEMA_VERSION_V2_ACL
+                        ):
+                            structure.pop("acl_principals", None)
+                        IndexStructuredMetadataV1.model_validate(structure)
                     except ValidationError:
                         raise IndexVerificationError(
                             "invalid_projection_schema"

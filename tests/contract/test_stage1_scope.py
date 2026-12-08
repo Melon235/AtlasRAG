@@ -410,6 +410,8 @@ STAGE13_PRODUCTION_FILES = frozenset(
         "mcp/parsers.py",
         "mcp/_pdf.py",
         "mcp/local_runtime.py",
+        "mcp/stdlib_parser.py",
+        "mcp/bootstrap.py",
         "repositories/postgres/domain_security.py",
     }
 )

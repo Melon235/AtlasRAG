@@ -27,12 +27,33 @@ from pydantic import (
 
 from atlasrag._canonical import validate_unicode_scalar_text
 from atlasrag.config.models import PositiveStrictInt
-from atlasrag.domain.base import FrozenModel, validate_string_enum_input
+from atlasrag.domain.base import (
+    FrozenModel,
+    validate_domain_id,
+    validate_string_enum_input,
+)
+from atlasrag.domain.enums import ClassificationLevel
 from atlasrag.domain.errors import ConfigurationError
+from atlasrag.domain.ingestion.source import canonical_relative_source_path
 
 _HTTP_URL_ADAPTER: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 _SECRET_KEYS = frozenset({"hs256_secret", "jwks_json"})
 _RESERVED_MOUNT_PREFIXES = ("/api", "/static", "/health", "/ready")
+
+
+class PublicationGrant(FrozenModel):
+    path: str
+    domain_id: str
+    classification: ClassificationLevel
+    acl_principals: tuple[str, ...]
+    document_version: str
+    document_id: str | None = None
+    _path = field_validator("path")(canonical_relative_source_path)
+    _domain = field_validator("domain_id")(validate_domain_id)
+
+
+class GrantManifest(FrozenModel):
+    documents: tuple[PublicationGrant, ...]
 
 
 class McpAuthMode(StrEnum):

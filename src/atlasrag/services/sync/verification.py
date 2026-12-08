@@ -52,6 +52,7 @@ def expected_current_projection(
     domain_id: str = DEFAULT_RESTRICTED_DOMAIN,
     classification_rank: int = DEFAULT_CLASSIFICATION_RANK,
     include_acl: bool = True,
+    acl_principals: tuple[str, ...] = (),
 ) -> dict[str, str]:
     builder = RepresentationBuilder(
         representation_profile_for_version(representation_version),
@@ -64,6 +65,7 @@ def expected_current_projection(
                 chunk,
                 builder.build(chunk),
                 include_acl=include_acl,
+                acl_principals=acl_principals,
                 domain_id=domain_id,
                 classification_rank=classification_rank,
             ).model_dump(mode="json")
@@ -126,6 +128,7 @@ async def _load_one(
             include_acl=runtime.part_i.milvus_schema_version
             == MILVUS_SCHEMA_VERSION_V2_ACL,
             domain_id=stored.domain_id,
+            acl_principals=stored.acl_principals,
             classification_rank=stored.classification_rank,
         ),
     )

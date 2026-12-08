@@ -25,8 +25,8 @@ from atlasrag.domain.errors import (
     RuntimeOwnershipConflictError,
     RuntimeShutdownFailedError,
 )
+from atlasrag.mcp.bootstrap import shared_composition
 from atlasrag.mcp.config import McpConfig
-from atlasrag.runtime.composition import ApplicationComposition
 from atlasrag.runtime.coordinator import ApplicationCoordinator
 from atlasrag.runtime.ownership import (
     LockOwnershipState,
@@ -364,7 +364,7 @@ class ServerLauncher:
                     self._on_shutdown_settled,
                 )
             else:
-                coordinator = await ApplicationComposition(runtime_config).start(
+                coordinator = await shared_composition(runtime_config).start(
                     observer=self._event_bus,
                     on_shutdown_settled=self._on_shutdown_settled,
                 )

@@ -18,9 +18,6 @@ from pathlib import Path
 from time import time_ns
 from urllib.parse import urlsplit
 
-from pydantic import field_validator
-
-from atlasrag.domain.base import FrozenModel, validate_domain_id
 from atlasrag.domain.enums import (
     ClassificationLevel,
     RetrievalBranch,
@@ -29,7 +26,6 @@ from atlasrag.domain.enums import (
 )
 from atlasrag.domain.evidence import EvidenceRef, LocalEvidence, LocalProvenance
 from atlasrag.domain.ingestion.source import (
-    canonical_relative_source_path,
     derive_document_id,
     source_type_for_path,
 )
@@ -46,7 +42,7 @@ from atlasrag.domain.retrieval import (
 )
 from atlasrag.mcp.auth import ASGIApp, Receive, Scope, Send, _unique_members
 from atlasrag.mcp.cache import InMemoryMcpEvidenceCache
-from atlasrag.mcp.config import McpConfig
+from atlasrag.mcp.config import GrantManifest, McpConfig, PublicationGrant
 from atlasrag.mcp.directory_files import (
     DIRECTORY_PIPELINE,
     DirectoryFile,
@@ -79,21 +75,6 @@ from atlasrag.services.local_evidence.scope import PublishedRevisionSet
 from atlasrag.services.local_evidence.selection import UniqueEvidenceSelector
 
 
-class _Grant(FrozenModel):
-    path: str
-    domain_id: str
-    classification: ClassificationLevel
-    acl_principals: tuple[str, ...]
-    document_version: str
-    document_id: str | None = None
-    _path = field_validator("path")(canonical_relative_source_path)
-    _domain = field_validator("domain_id")(validate_domain_id)
-
-
-class _Manifest(FrozenModel):
-    documents: tuple[_Grant, ...]
-
-
 @dataclass(frozen=True, slots=True)
 class _Passage:
     block: ParsedBlock
@@ -109,7 +90,7 @@ class _Document:
     version: str
     parser_name: str
     file: DirectoryFile
-    grant: _Grant
+    grant: PublicationGrant
     passages: tuple[_Passage, ...]
     index_size: int
 
@@ -119,7 +100,7 @@ class _Document:
 
 
 def _document(
-    file: DirectoryFile, grant: _Grant, previous: _Document | None
+    file: DirectoryFile, grant: PublicationGrant, previous: _Document | None
 ) -> _Document:
     if (
         previous
@@ -358,7 +339,7 @@ class LocalDirectoryMcpRuntime:
             raw = stream.read(4194305)
             if len(raw) > 4194304:
                 raise ValueError("Manifest exceeds size limit")
-            manifest = _Manifest.model_validate(
+            manifest = GrantManifest.model_validate(
                 json.loads(raw, object_pairs_hook=_unique_members)
             )
             grants = {g.path: g for g in manifest.documents}

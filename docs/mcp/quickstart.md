@@ -26,18 +26,27 @@ JSON
 uv run --frozen atlasrag mcp-serve --host 127.0.0.1 --port 8102 --knowledge-dir "$corpus"
 ```
 
-The publisher controls the manifest (override with `--manifest`). The service checks regular files and file identity, scans Markdown and TXT, splits long text and scores passages locally. Its epochs and cache live in this process.
+The publisher controls the manifest (override with `--manifest`). The service checks regular files and file identity, scans PDF, DOCX, XLSX, Markdown and TXT, splits long text and scores passages locally. Its epochs and cache live in this process.
 
 ## Shared Runtime Mode
 
-Prepare the existing [runtime installation](../web-demo-launch.md). Apply both Stage 13 migrations (`make migrate` against the intended database), initialize each domain through the control plane, assign document ACLs, and build and verify the `schema-v2-acl` index. Set `part_i.milvus_schema_version` in RuntimeConfig and `ATLASRAG_MILVUS_SCHEMA_VERSION` for readiness checks. Supply a JSON publication manifest whose `documents` array maps each published `document_id` and `revision_id` to its `document_version`.
+Configure PostgreSQL 17.8, Milvus 2.6.20 and Redis 8.2.10 for the same deployment and apply the migrations with `make migrate`. Set `part_i.milvus_schema_version` to `schema-v2-acl`, select CUDA, and stage the pinned Qwen3 embedding and BGE reranker weights locally. Install the locked inference group with `uv sync --frozen --group indexing-embedding` using preloaded dependencies. Point `infrastructure.knowledge_directory` at the full corpus. Prepare its publisher-owned `.atlasrag-mcp.json` using the grant format above. Each listed path needs a business version and at least one principal.
+
+Stop the shared host before bootstrapping. Use the same OS user, runtime configuration, input manifest and output path on subsequent runs. The standard-library option selects the bounded PDF, DOCX and XLSX readers and keeps native Markdown and text parsing. Keep the same selector when starting the host and when it runs maintenance.
 
 ```bash
+export ATLASRAG_MILVUS_SCHEMA_VERSION=schema-v2-acl
+export ATLASRAG_MCP_STDLIB_PARSERS=true
 export ATLASRAG_MCP_PUBLICATION_MANIFEST_PATH=/srv/atlasrag/publication-versions.json
+uv run --no-sync atlasrag mcp-bootstrap --config /srv/atlasrag/runtime.json \
+  --manifest /srv/atlasrag/knowledge/.atlasrag-mcp.json \
+  --output-versions "$ATLASRAG_MCP_PUBLICATION_MANIFEST_PATH" --json
 uv run --no-sync atlasrag serve --config /srv/atlasrag/runtime.json
 ```
 
-The default factory loads business versions on host startup. Restart after changing the map or inject a maintained version provider through a custom service. Both retrieval paths use the host's admission, maintenance and cancellation coordination. Configure access to the legacy application routes before serving protected corpora. [Deployment boundaries](security-model.md)
+The bootstrap runs the production sync graph on a byte-verified private snapshot of the full knowledge directory, including unlisted sources. Keep the corpus stable during the run. Removing a previously published entry withdraws its grants. The final check compares PostgreSQL with the complete visible Milvus projection before atomically installing the mode-0600 versions file. A failed publication keeps shared startup fenced. Correct the reported problem and repeat the bootstrap with the same target. Reissue affected tokens after a restrictive change with `iat > min_token_iat`.
+
+Repeat the stop, bootstrap and serve sequence for new revisions, business versions and ACL changes. Both retrieval paths use the host's admission, maintenance and cancellation coordination. Configure access to the legacy application routes before serving protected corpora. [Deployment boundaries](security-model.md)
 
 ## Call the tool
 
