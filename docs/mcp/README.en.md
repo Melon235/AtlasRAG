@@ -1,6 +1,6 @@
 # Enterprise MCP Service
 
-Use the HTTP tool `search_domain_docs` to retrieve authorized passages, canonical provenance and ranking metadata from published local documents. The [extension branch](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) maintains the implementation separately from the v1.0.0 Knowledge Workbench and CLI release.
+Use the HTTP tool `search_domain_docs` to retrieve authorized passages, canonical provenance and ranking metadata from published local documents. The [extension branch](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) maintains the implementation separately from the v1.0.0 Knowledge Workbench and CLI release.
 
 | Mode | Source of publication and permissions | Retrieval and cache |
 | --- | --- | --- |

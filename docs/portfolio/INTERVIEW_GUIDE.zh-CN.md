@@ -147,4 +147,4 @@
 
 相同查询可能来自不同主体。服务把有效域、密级、主体与角色、域纪元及检索版本纳入缓存键。命中后再次读取规范修订与授权状态，在交付前核对令牌、纪元及写栅栏。共享模式的 PostgreSQL 锁持有至 ASGI 交付；独立目录模式重新检查发布清单与文件身份。
 
-[企业级 MCP 服务与核验范围](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/verification.md)
+[企业级 MCP 服务与核验范围](https://github.com/Melon235/AtlasRAG/blob/atlasrag-mcp/docs/mcp/verification.md)

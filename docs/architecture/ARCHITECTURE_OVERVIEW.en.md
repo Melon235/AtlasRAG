@@ -24,7 +24,7 @@
 
 ![AtlasRAG](../assets/portfolio/architecture.svg)
 
-The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
+The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
 - **Focused Data Plane Roles:** PostgreSQL `17.8` (**no `pgvector`**) stores canonical metadata and chunks; Milvus `v2.6.20` (`atlas_chunks`, `enable_dynamic_field=false`) handles Dense HNSW + BM25 sparse search; Redis `8.2.10` stores fenced exact-request Query Cache and revision-scoped Parent Context Cache.
 
 ### 2.2 Document Ingestion, `representation-v2`, & Sync Flow (`02_ingestion_and_indexing_flow`)
@@ -66,6 +66,6 @@ The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MC
 
 ![Enterprise MCP Service](../assets/portfolio/mcp.svg)
 
-The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
+The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
 
-[Integration guide](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/README.en.md)
+[Integration guide](https://github.com/Melon235/AtlasRAG/blob/atlasrag-mcp/docs/mcp/README.en.md)

@@ -32,6 +32,6 @@
 
 ## Enterprise MCP Knowledge Service
 
-The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
+The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
 
 The HTTP tool `search_domain_docs` derives effective domains, classification ceiling and document ACL principals from verified JWT claims. Both dense and BM25 searches apply the authorized revision filter. PostgreSQL revalidates canonical provenance before expansion and publication. The shared runtime reuses local Qwen3 and BGE under coordinator admission.

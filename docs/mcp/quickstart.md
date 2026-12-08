@@ -1,6 +1,6 @@
 # Connect a local MCP client
 
-Use a checkout of `stage/13-enterprise-mcp`, Python 3.11 and the locked environment (`uv sync --frozen`). Configure the trusted issuer and audience for both modes. For the built-in HS256 verifier, supply the issuer's strong random signing secret through the server environment. Clients receive only short-lived signed tokens.
+Use a checkout of `atlasrag-mcp`, Python 3.11 and the locked environment (`uv sync --frozen`). Configure the trusted issuer and audience for both modes. For the built-in HS256 verifier, supply the issuer's strong random signing secret through the server environment. Clients receive only short-lived signed tokens.
 
 ```bash
 export ATLASRAG_MCP_ENABLED=true

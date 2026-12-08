@@ -39,6 +39,6 @@
 
 ## 企业级 MCP 知识服务
 
-稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
+稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
 
 HTTP 工具 `search_domain_docs` 从已验证 JWT 得出有效域、密级上限和文档 ACL 主体。Dense 与 BM25 两路检索均前置过滤授权修订。PostgreSQL 在证据展开与发布前复验规范来源。共享运行时通过协调器准入，复用本地 Qwen3 与 BGE。

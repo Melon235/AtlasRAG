@@ -4,7 +4,7 @@
 <text x="27" y="41" fill="#e6edf7" font-size="26" font-weight="650">AtlasRAG system architecture</text>
 <text x="27" y="68" fill="#a7b6cc" font-size="15" font-weight="540">A single runtime owns index publication, query admission and local model resources.</text>
 <text x="27" y="107" fill="#78dcc5" font-size="13" font-weight="690">STABLE  /  KNOWLEDGE QUESTION ANSWERING</text>
-<text x="530" y="107" fill="#78dcc5" font-size="13" font-weight="690">EXTENSION  /  stage/13-enterprise-mcp</text>
+<text x="530" y="107" fill="#78dcc5" font-size="13" font-weight="690">EXTENSION  /  atlasrag-mcp</text>
 <rect x="27" y="119" width="467" height="59" rx="8" fill="#162237" stroke="#36506b"/>
 <text x="40" y="143" fill="#e6edf7" font-size="16" font-weight="540">Knowledge Workbench · CLI</text>
 <text x="40" y="164" fill="#a7b6cc" font-size="13" font-weight="540">Same-origin HTTP / SSE</text>

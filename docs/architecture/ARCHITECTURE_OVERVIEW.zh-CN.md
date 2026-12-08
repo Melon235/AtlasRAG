@@ -24,7 +24,7 @@
 
 ![AtlasRAG](../assets/portfolio/architecture.svg)
 
-稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
+稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
 - **数据平面三件套明确分工：** PostgreSQL `17.8`（**不使用 `pgvector`**）仅承担结构化规范事实源与版本槽位；Milvus `v2.6.20` (`atlas_chunks`, `enable_dynamic_field=false`) 专职 Dense HNSW + BM25 稀疏混合检索引擎；Redis `8.2.10` 承担精确请求级 Query Cache 与 `TEXT_PARENT` Parent Context Cache。
 
 ### 2.2 文档摄取、`representation-v2` 构建与同步发布流 (`02_ingestion_and_indexing_flow`)
@@ -61,6 +61,6 @@
 
 ![Enterprise MCP Service](../assets/portfolio/mcp.svg)
 
-稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
+稳定版 v1.0.0 的知识工作台与 CLI 提供经审阅的问答。[企业级 MCP 服务分支](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) 独立维护，通过 HTTP 提供带规范出处的本地检索证据。
 
-[Integration guide](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/README.zh-CN.md)
+[Integration guide](https://github.com/Melon235/AtlasRAG/blob/atlasrag-mcp/docs/mcp/README.zh-CN.md)

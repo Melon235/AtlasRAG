@@ -62,4 +62,4 @@ The workbench uses same-origin FastAPI. The CLI handles privileged maintenance. 
 
 共享运行时复用本地模型与索引。域权限和文档修订在进入重排、展开、缓存复用及最终交付时接受复验。
 
-The extension publishes local evidence with canonical provenance. Cache hits re-enter authorization before delivery. [Editable Mermaid](mcp.mmd) · [Implementation branch](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp)
+The extension publishes local evidence with canonical provenance. Cache hits re-enter authorization before delivery. [Editable Mermaid](mcp.mmd) · [Implementation branch](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp)

@@ -18,7 +18,7 @@
 
 AtlasRAG builds a searchable knowledge base from structured documents and returns reviewed answers to independent questions. Citations identify the source file and any available canonical anchor. The Web workbench and CLI let readers scope retrieval and inspect results. Local-First covers storage, indexing, retrieval, reranking, caching, and runtime governance. Ordinary cache misses can use configured hosted DeepSeek for query construction and answer generation.
 
-The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
+The stable v1.0.0 Workbench and CLI publish reviewed answers. The [Enterprise MCP extension](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp) publishes structured local evidence through HTTP and is maintained on its own branch.
 
 **This checkout includes the Enterprise MCP Service.** [Quickstart](docs/mcp/quickstart.md) · [Tool contract](docs/mcp/tool-contract.md) · [Verification](docs/mcp/verification.md)
 
@@ -84,7 +84,7 @@ The Workbench, CLI and API share one runtime. Knowledge construction publishes v
 
 **Design and implementation.** The HTTP tool `search_domain_docs` derives effective domains, classification ceiling and document ACL principals from verified JWT claims. Both dense and BM25 searches apply the authorized revision filter. PostgreSQL revalidates canonical provenance before expansion and publication. The shared runtime reuses local Qwen3 and BGE under coordinator admission.
 
-**Evidence and trade-offs.** Permission-aware Redis keys include domain epochs. Cache hits still incur authorization checks through delivery. The separate Local Directory Mode uses a manifest, lexical retrieval and process-local state. [Integration guide](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/README.en.md)
+**Evidence and trade-offs.** Permission-aware Redis keys include domain epochs. Cache hits still incur authorization checks through delivery. The separate Local Directory Mode uses a manifest, lexical retrieval and process-local state. [Integration guide](https://github.com/Melon235/AtlasRAG/blob/atlasrag-mcp/docs/mcp/README.en.md)
 
 ## Selected engineering results
 

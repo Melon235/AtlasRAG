@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 535" role="img" aria-labelledby="t d" font-family="system-ui, sans-serif"><title id="t">Enterprise MCP Service</title><desc id="d">Shared Runtime Mode  /  stage/13-enterprise-mcp  /  strictly local evidence</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 535" role="img" aria-labelledby="t d" font-family="system-ui, sans-serif"><title id="t">Enterprise MCP Service</title><desc id="d">Shared Runtime Mode  /  atlasrag-mcp  /  strictly local evidence</desc>
 <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1l6 3-6 3" fill="none" stroke="#92afd2"/></marker></defs>
 <rect width="1024" height="535" rx="14" fill="#0b111c"/>
 <text x="27" y="41" fill="#e6edf7" font-size="26" font-weight="650">Enterprise MCP Service</text>
-<text x="27" y="68" fill="#a7b6cc" font-size="15" font-weight="540">Shared Runtime Mode  /  stage/13-enterprise-mcp  /  strictly local evidence</text>
+<text x="27" y="68" fill="#a7b6cc" font-size="15" font-weight="540">Shared Runtime Mode  /  atlasrag-mcp  /  strictly local evidence</text>
 <text x="27" y="109" fill="#78dcc5" font-size="13" font-weight="690">REQUEST AND AUTHORIZATION</text>
 <rect x="27" y="121" width="290" height="59" rx="8" fill="#162237" stroke="#36506b"/>
 <text x="40" y="145" fill="#e6edf7" font-size="16" font-weight="540">Trusted caller</text>

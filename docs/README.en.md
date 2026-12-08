@@ -11,4 +11,4 @@
 | Inspect the workbench | [Controls, screenshot gallery, and capture provenance](workbench.en.md) |
 | Extend and maintain the project | [Architecture decisions and development archive](archive/README.md) · [Release notes](releases/v1.0.0.en.md) |
 | Prepare for a technical interview | [Portfolio résumé](portfolio/RESUME_PROJECT.en.md) |
-| Integrate the Enterprise MCP Service | [Operating modes and HTTP contract](https://github.com/Melon235/AtlasRAG/blob/stage/13-enterprise-mcp/docs/mcp/README.en.md) · [Architecture](assets/portfolio/mcp.svg) |
+| Integrate the Enterprise MCP Service | [Operating modes and HTTP contract](https://github.com/Melon235/AtlasRAG/blob/atlasrag-mcp/docs/mcp/README.en.md) · [Architecture](assets/portfolio/mcp.svg) |

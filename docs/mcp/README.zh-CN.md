@@ -1,6 +1,6 @@
 # 企业级 MCP 知识服务
 
-调用方通过 HTTP 工具 `search_domain_docs` 检索已发布的本地文档，取得可引用的原文、业务版本、修订与排序信息。服务独立维护于 [stage/13-enterprise-mcp](https://github.com/Melon235/AtlasRAG/tree/stage/13-enterprise-mcp)。稳定版 v1.0.0 的知识工作台与 CLI 提供问答。
+调用方通过 HTTP 工具 `search_domain_docs` 检索已发布的本地文档，取得可引用的原文、业务版本、修订与排序信息。服务独立维护于 [atlasrag-mcp](https://github.com/Melon235/AtlasRAG/tree/atlasrag-mcp)。稳定版 v1.0.0 的知识工作台与 CLI 提供问答。
 
 | 运行模式 | 数据与授权来源 | 检索与缓存 |
 | --- | --- | --- |
