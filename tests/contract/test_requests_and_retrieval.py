@@ -150,6 +150,7 @@ def test_request_and_scope_models_have_exact_field_sets() -> None:
         "chunk_types",
         "authorized_domains",
         "classification_ceiling",
+        "strata_filter",
     )
 
 

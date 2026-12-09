@@ -193,6 +193,9 @@ def runtime_config(**changes: object) -> RuntimeConfig:
                 "bm25_analyzer",
                 "milvus_schema_version",
                 "milvus_index_version",
+                "strata_parser_version",
+                "strata_chunker_version",
+                "strata_projection_format_version",
             },
         ),
         (

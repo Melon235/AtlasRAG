@@ -6,6 +6,7 @@ from enum import StrEnum
 from types import TracebackType
 from typing import Protocol, Self
 
+from atlasrag.domain.indexing.models import StrataMetadataProjection
 from atlasrag.domain.ingestion.chunks import ChunkRecord
 from atlasrag.domain.ingestion.document import DocumentContainer
 from atlasrag.domain.ingestion.source import CandidateBuildContext
@@ -25,6 +26,17 @@ from atlasrag.services.ingestion.persistence import (
 )
 
 Clock = Callable[[], datetime]
+
+
+class StrataMetadataProvider(Protocol):
+    async def load(
+        self,
+        document_id: str,
+        revision_id: str,
+        chunk_ids: tuple[str, ...],
+        *,
+        published: bool,
+    ) -> dict[str, StrataMetadataProjection]: ...
 
 
 class IndexingDocuments(Protocol):

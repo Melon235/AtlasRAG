@@ -32,7 +32,11 @@ from atlasrag.domain.ingestion.source import (
     validate_document_id,
     validate_revision_id,
 )
-from atlasrag.domain.requests import LocalRetrievalRequest, ResolvedRetrievalScope
+from atlasrag.domain.requests import (
+    LocalRetrievalRequest,
+    ResolvedRetrievalScope,
+    StrataScopeFilter,
+)
 from atlasrag.repositories.postgres.records import StoredDocument
 from atlasrag.services.ingestion.mapping import load_document_parse_metadata_envelope
 from atlasrag.services.local_evidence.ports import LocalEvidenceUnitOfWorkFactory
@@ -165,6 +169,25 @@ class RetrievalScopeBuilder:
             classification_ceiling=classification_ceiling,
         )
 
+    def build_strata_scope(
+        self,
+        strata_filter: StrataScopeFilter,
+        *,
+        authorized_domains: tuple[str, ...],
+        classification_ceiling: ClassificationLevel,
+    ) -> ResolvedRetrievalScope:
+        if strata_filter is None:
+            raise InvariantViolationError
+        try:
+            return ResolvedRetrievalScope(
+                strata_filter=strata_filter,
+                authorized_domains=authorized_domains,
+                classification_ceiling=classification_ceiling,
+                chunk_types=(RetrievalChunkType.TEXT_CHILD,),
+            )
+        except ValueError:
+            raise InvariantViolationError from None
+
 
 @dataclass(frozen=True)
 class CompiledRetrievalFilter:
@@ -224,6 +247,27 @@ class RetrievalFilterCompiler:
             for document_id, revision_id in published.pairs
         )
         clauses.append(f"({published_clause})")
+        strata = scope.strata_filter
+        if strata is not None:
+            constraints = (
+                ("section_role", strata.section_roles),
+                ("doc_id", strata.logical_doc_ids),
+                ("kep_status", strata.kep_statuses),
+            )
+            if any(values == () for _, values in constraints):
+                return CompiledRetrievalFilter("", True, 0)
+            prefix = 'structured_metadata["strata"]'
+            ts = strata.target_commit_ts
+            clauses.extend(
+                (
+                    f'{prefix}["valid_from_ts"] <= {ts}',
+                    f'{prefix}["valid_to_ts"] > {ts}',
+                )
+            )
+            for field, values in constraints:
+                if values is not None:
+                    literals = ", ".join(_literal(value) for value in values)
+                    clauses.append(f'{prefix}["{field}"] in [{literals}]')
         return CompiledRetrievalFilter(
             " and ".join(clauses), False, len(published.revisions)
         )

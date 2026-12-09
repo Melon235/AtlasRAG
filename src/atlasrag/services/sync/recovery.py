@@ -15,6 +15,7 @@ from atlasrag.domain.errors import (
     InvariantViolationError,
     SourceMutationError,
 )
+from atlasrag.domain.ingestion.chunks import ChunkRecord
 from atlasrag.domain.ingestion.document import DocumentContainer
 from atlasrag.domain.ingestion.failures import ChunkInputLimitError
 from atlasrag.domain.ingestion.source import CandidateBuildContext, SourceFile
@@ -30,7 +31,11 @@ from atlasrag.services.indexing.failure import (
     classify_index_failure,
     record_index_failure,
 )
-from atlasrag.services.indexing.ports import BuildFailureCode, CandidateIndex
+from atlasrag.services.indexing.ports import (
+    BuildFailureCode,
+    CandidateIndex,
+    StrataMetadataProvider,
+)
 from atlasrag.services.indexing.publication import publish_revision
 from atlasrag.services.indexing.verification import CandidateVerificationAttempt
 from atlasrag.services.ingestion import persistence
@@ -72,6 +77,11 @@ class DocumentRecoveryService:
         clock: Clock,
         batch_size: int = 1,
         verification_batch_size: int = 1_000,
+        chunk_builder: Callable[
+            [DocumentContainer, ChunkingProfile], tuple[ChunkRecord, ...]
+        ]
+        | None = None,
+        strata_metadata_provider: StrataMetadataProvider | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._runtime = RuntimeConfig.model_validate(runtime)
@@ -80,6 +90,8 @@ class DocumentRecoveryService:
         self._clock = clock
         self._batch_size = batch_size
         self._verification_batch_size = verification_batch_size
+        self._chunk_builder = chunk_builder or build_chunks
+        self._strata_metadata_provider = strata_metadata_provider
 
     def _context(
         self, target: RecoveryTarget, source: SourceFile
@@ -100,6 +112,7 @@ class DocumentRecoveryService:
             context,
             config=self._runtime,
             index=self._index,
+            strata_metadata_provider=self._strata_metadata_provider,
         )
 
     async def _verify_source(
@@ -191,7 +204,7 @@ class DocumentRecoveryService:
             )
             profile = ChunkingProfile()
             try:
-                chunks = await asyncio.to_thread(build_chunks, document, profile)
+                chunks = await asyncio.to_thread(self._chunk_builder, document, profile)
             except ChunkInputLimitError:
                 await persistence.record_failure(
                     self._uow_factory,  # type: ignore[arg-type]

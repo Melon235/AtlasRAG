@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
 
@@ -10,12 +11,17 @@ from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.base import DEFAULT_RESTRICTED_DOMAIN
 from atlasrag.domain.enums import DEFAULT_CLASSIFICATION_RANK
 from atlasrag.domain.errors import CanonicalDataError
+from atlasrag.domain.indexing.models import StrataMetadataProjection
 from atlasrag.domain.ingestion.chunks import ChunkRecord, ChunkType
 from atlasrag.domain.ingestion.document import DocumentContainer
 from atlasrag.domain.ingestion.validation import ValidationOutcome
 from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
 from atlasrag.repositories.postgres.records import StoredDocument
-from atlasrag.services.indexing.records import build_expected_projection
+from atlasrag.services.indexing.ports import StrataMetadataProvider
+from atlasrag.services.indexing.records import (
+    build_expected_projection,
+    load_strata_metadata,
+)
 from atlasrag.services.indexing.representation import (
     RepresentationBuilder,
     representation_profile_for_version,
@@ -52,6 +58,7 @@ def expected_current_projection(
     domain_id: str = DEFAULT_RESTRICTED_DOMAIN,
     classification_rank: int = DEFAULT_CLASSIFICATION_RANK,
     include_acl: bool = True,
+    strata_metadata: Mapping[str, StrataMetadataProjection] | None = None,
 ) -> dict[str, str]:
     builder = RepresentationBuilder(
         representation_profile_for_version(representation_version),
@@ -66,6 +73,9 @@ def expected_current_projection(
                 include_acl=include_acl,
                 domain_id=domain_id,
                 classification_rank=classification_rank,
+                strata=None
+                if strata_metadata is None
+                else strata_metadata.get(chunk.chunk_id),
             ).model_dump(mode="json")
         )
         for chunk in chunks
@@ -83,6 +93,8 @@ class PublishedExpectation:
 async def load_published_expectations(
     uow_factory: SyncUnitOfWorkFactory,
     runtime: RuntimeConfig,
+    *,
+    strata_metadata_provider: StrataMetadataProvider | None = None,
 ) -> tuple[PublishedExpectation, ...]:
     expectations: list[PublishedExpectation] = []
     async with uow_factory() as unit:
@@ -91,7 +103,11 @@ async def load_published_expectations(
             if stored.current_revision_id is None:
                 continue
             expected = await _load_one(
-                unit, stored, stored.current_revision_id, runtime
+                unit,
+                stored,
+                stored.current_revision_id,
+                runtime,
+                strata_metadata_provider,
             )
             expectations.append(expected)
     return tuple(sorted(expectations, key=lambda item: item.document_id))
@@ -102,6 +118,7 @@ async def _load_one(
     stored: StoredDocument,
     revision_id: str,
     runtime: RuntimeConfig,
+    strata_metadata_provider: StrataMetadataProvider | None,
 ) -> PublishedExpectation:
     elements_repo = unit.elements
     chunks_repo = unit.chunks
@@ -127,6 +144,9 @@ async def _load_one(
             == MILVUS_SCHEMA_VERSION_V2_ACL,
             domain_id=stored.domain_id,
             classification_rank=stored.classification_rank,
+            strata_metadata=await load_strata_metadata(
+                strata_metadata_provider, document, chunks, published=True
+            ),
         ),
     )
 
@@ -139,10 +159,13 @@ class GlobalKnowledgeVerificationService:
         uow_factory: SyncUnitOfWorkFactory,
         index: object,
         runtime: RuntimeConfig,
+        *,
+        strata_metadata_provider: StrataMetadataProvider | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._index = index
         self._runtime = RuntimeConfig.model_validate(runtime)
+        self._strata_metadata_provider = strata_metadata_provider
 
     async def verify(
         self,
@@ -154,7 +177,11 @@ class GlobalKnowledgeVerificationService:
         expected: list[PublishedExpectation] = []
         try:
             expected = list(
-                await load_published_expectations(self._uow_factory, self._runtime)
+                await load_published_expectations(
+                    self._uow_factory,
+                    self._runtime,
+                    strata_metadata_provider=self._strata_metadata_provider,
+                )
             )
         except CanonicalDataError:
             reasons.add("CURRENT_CANONICAL_INVALID")

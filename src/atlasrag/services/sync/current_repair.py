@@ -15,7 +15,10 @@ from pydantic import ValidationError
 from atlasrag.config.fingerprint import pipeline_fingerprint
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.errors import CanonicalDataError, InvariantViolationError
-from atlasrag.domain.indexing.models import EmbeddingModelIdentity
+from atlasrag.domain.indexing.models import (
+    EmbeddingModelIdentity,
+    StrataMetadataProjection,
+)
 from atlasrag.domain.ingestion.chunks import ChunkRecord, RetrievalRole
 from atlasrag.domain.ingestion.document import DocumentContainer
 from atlasrag.domain.ingestion.validation import ValidationOutcome
@@ -25,9 +28,10 @@ from atlasrag.providers.embedding.base import (
 )
 from atlasrag.providers.index.schema import MILVUS_SCHEMA_VERSION_V2_ACL
 from atlasrag.repositories.postgres.records import StoredChunk, StoredDocument
-from atlasrag.services.indexing.ports import CandidateIndex
+from atlasrag.services.indexing.ports import CandidateIndex, StrataMetadataProvider
 from atlasrag.services.indexing.records import (
     build_retrieval_record,
+    load_strata_metadata,
     map_retrieval_record_to_milvus,
 )
 from atlasrag.services.indexing.representation import (
@@ -79,6 +83,7 @@ class _Current:
     chunks: tuple[ChunkRecord, ...]
     stored_document: StoredDocument
     stored_chunks: tuple[StoredChunk, ...]
+    strata_metadata: dict[str, StrataMetadataProjection]
 
 
 class CurrentIndexRepairService:
@@ -93,6 +98,7 @@ class CurrentIndexRepairService:
         index: CandidateIndex,
         clock: Clock,
         batch_size: int = 1,
+        strata_metadata_provider: StrataMetadataProvider | None = None,
     ) -> None:
         if type(batch_size) is not int or batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
@@ -102,6 +108,7 @@ class CurrentIndexRepairService:
         self._index = index
         self._clock = clock
         self._batch_size = batch_size
+        self._strata_metadata_provider = strata_metadata_provider
 
     def _check_reproducible(self, current: _Current) -> None:
         if current.stored_document.current_pipeline_fingerprint != pipeline_fingerprint(
@@ -189,6 +196,9 @@ class CurrentIndexRepairService:
                     raise CanonicalDataError
             except (CanonicalDataError, ValueError):
                 raise CurrentRepairBlockedError("CURRENT_CANONICAL_INVALID") from None
+        strata_metadata = await load_strata_metadata(
+            self._strata_metadata_provider, document, chunks, published=True
+        )
         expected = expected_current_projection(
             document,
             chunks,
@@ -197,6 +207,7 @@ class CurrentIndexRepairService:
             == MILVUS_SCHEMA_VERSION_V2_ACL,
             domain_id=stored.domain_id,
             classification_rank=stored.classification_rank,
+            strata_metadata=strata_metadata,
         )
         return (
             _Current(
@@ -204,6 +215,7 @@ class CurrentIndexRepairService:
                 chunks=chunks,
                 stored_document=stored,
                 stored_chunks=stored_chunks,
+                strata_metadata=strata_metadata,
             ),
             expected,
         )
@@ -267,6 +279,7 @@ class CurrentIndexRepairService:
                         vector,
                         domain_id=current.stored_document.domain_id,
                         classification_rank=current.stored_document.classification_rank,
+                        strata=current.strata_metadata.get(chunk.chunk_id),
                     )
                 )
                 for chunk, representation, vector in zip(

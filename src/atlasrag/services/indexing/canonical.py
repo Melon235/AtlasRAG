@@ -2,9 +2,11 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from atlasrag.domain.errors import CanonicalDataError, InvariantViolationError
+from atlasrag.domain.indexing.models import StrataMetadataProjection
 from atlasrag.domain.ingestion.chunks import ChunkRecord
 from atlasrag.domain.ingestion.document import DocumentContainer
 from atlasrag.domain.ingestion.source import CandidateBuildContext, CanonicalSource
@@ -28,6 +30,9 @@ class CanonicalCandidate:
     document: DocumentContainer
     chunks: tuple[ChunkRecord, ...]
     canonical_digest: str
+    strata_metadata: Mapping[str, StrataMetadataProjection] = field(
+        default_factory=dict
+    )
 
 
 async def load_canonical_candidate(

@@ -33,6 +33,7 @@ from atlasrag.services.indexing.ports import (
     BuildUnitOfWork,
     CandidateIndex,
     Clock,
+    StrataMetadataProvider,
 )
 from atlasrag.services.indexing.publication import publish_revision
 from atlasrag.services.indexing.verification import CandidateVerificationAttempt
@@ -98,6 +99,10 @@ class BuildResources:
     chunking_profile: ChunkingProfile = field(default_factory=ChunkingProfile)
     index_batch_size: int = 1
     verification_batch_size: int = 1000
+    chunk_builder: (
+        Callable[[DocumentContainer, ChunkingProfile], tuple[ChunkRecord, ...]] | None
+    ) = None
+    strata_metadata_provider: StrataMetadataProvider | None = None
 
 
 class BuildBusinessFailure(Exception):
@@ -118,16 +123,19 @@ class DocumentBuildServices:
         context: CandidateBuildContext,
         *,
         checkpoint: Callable[[], Awaitable[None]],
+        initial_security: tuple[str, int] | None = None,
     ) -> None:
         self.resources = resources
         self.context = CandidateBuildContext.model_validate(context)
         self._checkpoint = checkpoint
+        self._initial_security = initial_security
         self._pending_error: _IndexFailure | None = None
         self._attempt = CandidateVerificationAttempt(
             resources.uow_factory,
             self.context,
             config=resources.config,
             index=resources.index,
+            strata_metadata_provider=resources.strata_metadata_provider,
         )
 
     def invalidate(self) -> None:
@@ -143,7 +151,10 @@ class DocumentBuildServices:
 
     async def prepare_candidate(self) -> None:
         await persistence.prepare_candidate(
-            self.resources.uow_factory, self.context, clock=self.resources.clock
+            self.resources.uow_factory,
+            self.context,
+            clock=self.resources.clock,
+            initial_security=self._initial_security,
         )
 
     async def parse_source(self) -> DocumentContainer:
@@ -182,7 +193,9 @@ class DocumentBuildServices:
         try:
             chunks = await settled_operation(
                 asyncio.to_thread(
-                    build_chunks, document, self.resources.chunking_profile
+                    self.resources.chunk_builder or build_chunks,
+                    document,
+                    self.resources.chunking_profile,
                 )
             )
         except ChunkInputLimitError:

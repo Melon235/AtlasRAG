@@ -15,13 +15,14 @@ from atlasrag.domain.enums import (
 from atlasrag.domain.errors import (
     CanonicalDataError,
     DependencyError,
+    InvariantViolationError,
     ResourceExhaustedError,
 )
 from atlasrag.domain.indexing.failures import (
     EmbeddingInputLimitError,
     EmbeddingOutputError,
 )
-from atlasrag.domain.requests import LocalRetrievalRequest
+from atlasrag.domain.requests import LocalRetrievalRequest, ResolvedRetrievalScope
 from atlasrag.domain.retrieval import (
     CandidateScores,
     RetrievalBranchResult,
@@ -226,12 +227,28 @@ class HybridRetrievalService:
         authorized_domains: tuple[str, ...] | None = None,
         classification_ceiling: ClassificationLevel | None = None,
         published: PublishedRevisionSet | None = None,
+        scope: ResolvedRetrievalScope | None = None,
     ) -> HybridRetrieval:
-        scope = self._scope_builder.build(
-            request,
-            authorized_domains=authorized_domains,
-            classification_ceiling=classification_ceiling,
-        )
+        if scope is None:
+            scope = self._scope_builder.build(
+                request,
+                authorized_domains=authorized_domains,
+                classification_ceiling=classification_ceiling,
+            )
+        else:
+            try:
+                scope = ResolvedRetrievalScope.model_validate(scope)
+                request = LocalRetrievalRequest.model_validate(request)
+            except ValueError:
+                raise InvariantViolationError from None
+            if (
+                scope.strata_filter is None
+                or published is None
+                or authorized_domains is not None
+                or classification_ceiling is not None
+                or request.filters is not None
+            ):
+                raise InvariantViolationError
         if published is None:
             published = await self._snapshot.load()
         compiled = self._compiler.compile(scope, published)
@@ -263,6 +280,12 @@ class HybridRetrievalService:
             published=published,
         )
         bm25_latency = (monotonic() - bm25_started) * 1000
+        if scope.strata_filter is not None and any(
+            candidate.chunk_type is not RetrievalChunkType.TEXT_CHILD
+            for branch in (dense, bm25)
+            for candidate in branch.candidates
+        ):
+            raise CanonicalDataError
         return HybridRetrieval(
             dense=dense,
             bm25=bm25,

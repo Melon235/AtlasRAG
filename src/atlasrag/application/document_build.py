@@ -146,6 +146,7 @@ class DocumentBuildRunner(Generic[_Session]):
         max_concurrent_builds: int,
         pool_capacity: int,
         contention_poll_seconds: float = 0.05,
+        initial_security: tuple[str, int] | None = None,
     ) -> None:
         if (
             type(max_concurrent_builds) is not int
@@ -164,6 +165,7 @@ class DocumentBuildRunner(Generic[_Session]):
         self._metadata = metadata_repository_factory
         self._slots = asyncio.Semaphore(max_concurrent_builds)
         self._poll_seconds = contention_poll_seconds
+        self._initial_security = initial_security
 
     async def build(self, request: BuildRequest) -> BuildResult:
         request = BuildRequest.model_validate(request)
@@ -217,7 +219,10 @@ class DocumentBuildRunner(Generic[_Session]):
             ):
                 raise SourceMutationError
             services = DocumentBuildServices(
-                self.resources, context, checkpoint=capture.probe
+                self.resources,
+                context,
+                checkpoint=capture.probe,
+                initial_security=self._initial_security,
             )
             graph = build_document_build_graph(services)
             invocation = asyncio.create_task(graph.ainvoke({"context": context}))

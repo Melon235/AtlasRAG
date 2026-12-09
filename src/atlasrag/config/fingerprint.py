@@ -26,6 +26,12 @@ def pipeline_fingerprint(config: RuntimeConfig) -> str:
             "milvus_index_version": config.part_i.milvus_index_version,
         },
     }
+    if config.part_i.strata_parser_version is not None:
+        payload["strata"] = {
+            "parser": config.part_i.strata_parser_version,
+            "chunker": config.part_i.strata_chunker_version,
+            "projection": config.part_i.strata_projection_format_version,
+        }
     return canonical_sha256(payload)
 
 

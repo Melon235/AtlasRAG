@@ -129,6 +129,15 @@ class PartIConfig(FrozenModel):
     bm25_analyzer: StrictStr
     milvus_schema_version: StrictStr
     milvus_index_version: StrictStr
+    strata_parser_version: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    strata_chunker_version: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    strata_projection_format_version: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     _nonblank_values = field_validator(
         "loader_behavior_version",
@@ -139,6 +148,18 @@ class PartIConfig(FrozenModel):
         "milvus_schema_version",
         "milvus_index_version",
     )(_validate_nonblank)
+
+    @model_validator(mode="after")
+    def _validate_strata_versions(self) -> Self:
+        versions = (
+            self.strata_parser_version,
+            self.strata_chunker_version,
+            self.strata_projection_format_version,
+        )
+        if any(version is not None for version in versions):
+            if any(version is None or not version.strip() for version in versions):
+                raise ValueError("Strata requires all three behavior versions")
+        return self
 
 
 class RetrievalConfig(FrozenModel):

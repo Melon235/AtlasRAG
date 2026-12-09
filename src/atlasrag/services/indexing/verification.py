@@ -3,7 +3,7 @@
 import hashlib
 import json
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pydantic import ValidationError
 
@@ -30,8 +30,12 @@ from atlasrag.services.indexing.ports import (
     Clock,
     IndexingUnitOfWork,
     IndexingUnitOfWorkFactory,
+    StrataMetadataProvider,
 )
-from atlasrag.services.indexing.records import build_expected_projection
+from atlasrag.services.indexing.records import (
+    build_expected_projection,
+    load_strata_metadata,
+)
 from atlasrag.services.indexing.representation import (
     RepresentationBuilder,
     representation_profile_for_version,
@@ -70,6 +74,7 @@ def _expected(candidate: CanonicalCandidate, runtime: RuntimeConfig) -> dict[str
                 == MILVUS_SCHEMA_VERSION_V2_ACL,
                 domain_id=candidate.stored_document.domain_id,
                 classification_rank=candidate.stored_document.classification_rank,
+                strata=candidate.strata_metadata.get(chunk.chunk_id),
             ).model_dump(mode="json")
         )
         for chunk in candidate.chunks
@@ -110,11 +115,13 @@ class CandidateVerificationAttempt:
         *,
         config: RuntimeConfig,
         index: CandidateIndex,
+        strata_metadata_provider: StrataMetadataProvider | None = None,
     ) -> None:
         self.__factory = uow_factory
         self.__context = CandidateBuildContext.model_validate(context)
         self.__runtime = RuntimeConfig.model_validate(config)
         self.__index = index
+        self.__strata_metadata_provider = strata_metadata_provider
         self.__indexed: _Binding | None = None
         self.__receipt: _Binding | None = None
         self.__generation = 0
@@ -150,7 +157,15 @@ class CandidateVerificationAttempt:
         )
         if candidate.stored_document.ingestion_status is not IngestionStatus.INDEXING:
             raise InvariantViolationError
-        return candidate
+        return replace(
+            candidate,
+            strata_metadata=await load_strata_metadata(
+                self.__strata_metadata_provider,
+                candidate.document,
+                candidate.chunks,
+                published=False,
+            ),
+        )
 
     async def _snapshot(self) -> CanonicalCandidate:
         async with self.__factory() as unit:
@@ -181,6 +196,7 @@ class CandidateVerificationAttempt:
                 index=self.__index,
                 clock=clock,
                 batch_size=batch_size,
+                strata_metadata_provider=self.__strata_metadata_provider,
             )
             binding = _binding(candidate, _expected(candidate, self.__runtime))
             self._check_binding(await self._snapshot(), binding)

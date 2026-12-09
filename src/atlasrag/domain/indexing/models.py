@@ -122,6 +122,27 @@ class RepresentationProfileV2(FrozenModel):
 RepresentationProfile: TypeAlias = RepresentationProfileV1 | RepresentationProfileV2
 
 
+StrataSectionRole: TypeAlias = Literal["normative", "rejected_alternatives"]
+
+
+class StrataMetadataProjection(FrozenModel):
+    """Typed fields for the Strata child-only index filter."""
+
+    doc_id: StrictStr
+    kep_status: StrictStr
+    section_role: StrataSectionRole
+    valid_from_ts: Annotated[StrictInt, Field(ge=-(2**63), lt=2**63)]
+    valid_to_ts: Annotated[StrictInt, Field(ge=-(2**63), lt=2**63)]
+
+    _nonblank_fields = field_validator("doc_id", "kep_status")(_nonblank)
+
+    @model_validator(mode="after")
+    def _ordered_interval(self) -> Self:
+        if self.valid_from_ts >= self.valid_to_ts:
+            raise ValueError("Strata validity interval must be nonempty")
+        return self
+
+
 class IndexStructuredMetadataV1(FrozenModel):
     """Only canonical structural facts needed by indexing and future filters."""
 
@@ -129,6 +150,9 @@ class IndexStructuredMetadataV1(FrozenModel):
     section_path: _SectionPath = ()
     provenance: TextChildProvenance | TableProvenance
     source_anchor: SourceAnchor | None = None
+    strata: StrataMetadataProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     _canonical_section_path = field_validator("section_path")(normalize_section_path)
 
@@ -137,6 +161,8 @@ class IndexStructuredMetadataV1(FrozenModel):
         if isinstance(self.provenance, TextChildProvenance):
             if self.source_anchor is not None:
                 raise ValueError("text Child lineage does not carry a source_anchor")
+        elif self.strata is not None:
+            raise ValueError("Strata metadata is only supported on text children")
         elif (
             self.provenance.sheet_name is not None
             and self.source_anchor is not None

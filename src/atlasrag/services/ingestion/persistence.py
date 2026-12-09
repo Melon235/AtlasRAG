@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Protocol, Self, TypeVar, cast
 
+from atlasrag.domain.base import DEFAULT_RESTRICTED_DOMAIN
+from atlasrag.domain.enums import DEFAULT_CLASSIFICATION_RANK
 from atlasrag.domain.errors import InvariantViolationError
 from atlasrag.domain.ingestion.chunks import ChunkRecord
 from atlasrag.domain.ingestion.document import DocumentContainer
@@ -224,6 +226,7 @@ async def prepare_candidate(
     context: CandidateBuildContext,
     *,
     clock: Clock,
+    initial_security: tuple[str, int] | None = None,
 ) -> StoredDocument:
     """Create or reset one exact candidate while retaining the last-good triple."""
     canonical = _canonical_context(context)
@@ -241,6 +244,10 @@ async def prepare_candidate(
             if conflicting_identity is not None:
                 raise InvariantViolationError
             envelope = empty_document_parse_metadata_envelope()
+            domain_id, classification_rank = initial_security or (
+                DEFAULT_RESTRICTED_DOMAIN,
+                DEFAULT_CLASSIFICATION_RANK,
+            )
             candidate = StoredDocument(
                 document_id=canonical.document_id,
                 file_name=source.file_name,
@@ -254,10 +261,18 @@ async def prepare_candidate(
                 parse_metadata=_serialize_envelope(envelope),
                 created_at=timestamp,
                 updated_at=timestamp,
+                domain_id=domain_id,
+                classification_rank=classification_rank,
             )
         else:
             envelope = load_document_parse_metadata_envelope(existing)
             _require_source_scope(existing, canonical)
+            if (
+                initial_security is not None
+                and (existing.domain_id, existing.classification_rank)
+                != initial_security
+            ):
+                raise InvariantViolationError
             if existing.current_revision_id == canonical.revision_id:
                 raise InvariantViolationError
             if (

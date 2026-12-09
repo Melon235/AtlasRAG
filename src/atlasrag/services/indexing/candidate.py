@@ -2,6 +2,7 @@
 
 import re
 from contextlib import aclosing
+from dataclasses import replace
 from datetime import timedelta
 
 from atlasrag.config.fingerprint import pipeline_fingerprint
@@ -23,9 +24,11 @@ from atlasrag.services.indexing.ports import (
     CandidateIndex,
     Clock,
     IndexingUnitOfWorkFactory,
+    StrataMetadataProvider,
 )
 from atlasrag.services.indexing.records import (
     build_retrieval_record,
+    load_strata_metadata,
     map_retrieval_record_to_milvus,
 )
 from atlasrag.services.indexing.representation import (
@@ -92,6 +95,7 @@ async def _write_batch(
                 vector,
                 domain_id=candidate.stored_document.domain_id,
                 classification_rank=candidate.stored_document.classification_rank,
+                strata=candidate.strata_metadata.get(chunk.chunk_id),
             )
         )
         for chunk, representation, vector in zip(
@@ -114,6 +118,7 @@ async def index_candidate(
     index: CandidateIndex,
     clock: Clock,
     batch_size: int = 1,
+    strata_metadata_provider: StrataMetadataProvider | None = None,
 ) -> CanonicalCandidate:
     """Rebuild R2 only; leave INDEXING on technical or classified failures.
 
@@ -145,6 +150,15 @@ async def index_candidate(
             await unit.documents.put(StoredDocument.model_validate(payload))
         await unit.commit()
 
+    candidate = replace(
+        candidate,
+        strata_metadata=await load_strata_metadata(
+            strata_metadata_provider,
+            candidate.document,
+            candidate.chunks,
+            published=False,
+        ),
+    )
     # initialize inspects actual schema/indexes, not only the configured dimension.
     await index.initialize()
     document_id, revision_id = (

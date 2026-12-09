@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import Annotated, Self
 
-from pydantic import BeforeValidator, StrictStr, field_validator, model_validator
+from pydantic import (
+    BeforeValidator,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from atlasrag._canonical import validate_unicode_scalar_text
 from atlasrag.domain.base import (
@@ -18,6 +25,7 @@ from atlasrag.domain.enums import (
     RetrievalChunkType,
     SourceType,
 )
+from atlasrag.domain.indexing.models import StrataSectionRole
 
 _SourceTypeInput = Annotated[SourceType, BeforeValidator(validate_string_enum_input)]
 _RetrievalChunkTypeInput = Annotated[
@@ -110,6 +118,38 @@ class InternalRetrievalFilters(FrozenModel):
         return value
 
 
+class StrataScopeFilter(FrozenModel):
+    """Trusted time and metadata constraints for Strata children."""
+
+    target_commit_ts: Annotated[StrictInt, Field(ge=-(2**63), lt=2**63)]
+    section_roles: (
+        Annotated[
+            tuple[StrataSectionRole, ...],
+            BeforeValidator(validate_ordered_collection_input),
+        ]
+        | None
+    ) = None
+    logical_doc_ids: (
+        Annotated[
+            tuple[StrictStr, ...], BeforeValidator(validate_ordered_collection_input)
+        ]
+        | None
+    ) = None
+    kep_statuses: (
+        Annotated[
+            tuple[StrictStr, ...], BeforeValidator(validate_ordered_collection_input)
+        ]
+        | None
+    ) = None
+
+    @field_validator("logical_doc_ids", "kep_statuses")
+    @classmethod
+    def _nonblank_values(cls, values: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        if values is None:
+            return None
+        return tuple(_validate_nonblank(value) for value in values)
+
+
 class ResolvedRetrievalScope(FrozenModel):
     """Flattened deterministic scope consumed by all retrieval branches."""
 
@@ -128,6 +168,9 @@ class ResolvedRetrievalScope(FrozenModel):
         | None
     ) = None
     classification_ceiling: _ClassificationLevelInput | None = None
+    strata_filter: StrataScopeFilter | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     _nonblank_optional_strings = field_validator("file_name", "sheet_name")(
         _validate_optional_nonblank
@@ -151,5 +194,13 @@ class ResolvedRetrievalScope(FrozenModel):
         if (self.authorized_domains is None) != (self.classification_ceiling is None):
             raise ValueError(
                 "authorized_domains and classification_ceiling must both be set or both be None"
+            )
+        if self.strata_filter is not None and (
+            self.authorized_domains is None
+            or self.classification_ceiling is None
+            or self.chunk_types != (RetrievalChunkType.TEXT_CHILD,)
+        ):
+            raise ValueError(
+                "Strata scope requires authorized domains, clearance and text children"
             )
         return self
